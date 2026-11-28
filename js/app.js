@@ -1,7 +1,7 @@
 /* Elite Pool Service PR — PWA (sin dependencias). Estado local en IndexedDB, funciona offline. */
 'use strict';
 
-const APP_VERSION = 'v52 · Factura por propiedad';
+const APP_VERSION = 'v52 · Factura por propiedad y más métodos de pago';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -735,7 +735,7 @@ function reminderDoc(d) {
   const first = d.c.name.split(' ')[0], biz = S.settings.biz.name || 'Elite Pool Service';
   const facts = d.arr.map((x) => `• Factura ${invNumber(x.i, S.db)} (venció el ${fmtDate(x.i.due_date)}): ${money(x.b)}`).join('\n');
   const pm = (d.arr[0].i.payment_method) || 'ATH_MOVIL';
-  const body = `Hola ${first}, le escribimos de ${biz} para recordarle amablemente que tiene un balance vencido de ${money(d.total)}:\n${facts}\n\n${paymentInstructions(pm, S.settings)}\n\nSi ya realizó el pago, ignore este mensaje y gracias. Quedamos atentos.`;
+  const body = `Hola ${first}, le escribimos de ${biz} para recordarle amablemente que tiene un balance vencido de ${money(d.total)}:\n${facts}\n\n${paymentInstructionsAll(d.arr[0].i, S.settings)}\n\nSi ya realizó el pago, ignore este mensaje y gracias. Quedamos atentos.`;
   return buildBroadcastDoc(d.c, body, 'Recordatorio de pago', S.settings);
 }
 function debtorsHtml() {
@@ -829,8 +829,8 @@ function invoiceView(id) {
     <h2>Desglose</h2><div class="card">${inv.lines.map((l) => `<div class="row between" style="padding:6px 0"><span>${l.kind === 'FEE' || l.kind === 'VISIT' ? '🗓' : l.kind === 'PART' ? '🔧' : l.kind === 'PREV' ? '↩️' : l.kind === 'CREDIT' ? '💚' : '📋'} ${esc(l.description)}</span><b>${money(l.amount)}</b></div>`).join('')}
     <div class="row between" style="border-top:1px solid var(--border);margin-top:6px;padding-top:8px"><b style="font-size:18px">Total</b><span class="amount">${money(inv.total_amount)}</span></div>${payRows(inv)}</div>
     ${payHistory(inv)}
-    <h2>Método de pago</h2>${seg(inv.payment_method, [['ATH_MOVIL', 'ATH Business'], ['ATH_PERSONAL', 'ATH Personal'], ['CARD', 'Tarjeta'], ['STRIPE', 'Stripe'], ['TRANSFER', 'Transf.']], 'setPayment', { id: inv.id })}
-    <div class="card mt" style="background:#f0f9ff;border-color:${COL.water}">${inv.payment_method === 'ATH_MOVIL' ? `${muted('ATH Móvil Business')}${athUrl(S.settings) ? `<div class="mt-s"><a href="${esc(athUrl(S.settings))}" target="_blank" rel="noopener" style="word-break:break-all">${esc(athUrl(S.settings))}</a></div>` : ''}${S.settings.pay.athPhone ? `<div class="big" style="color:${COL.water}">${esc(S.settings.pay.athPhone)}</div>` : ''}${!athUrl(S.settings) && !S.settings.pay.athPhone ? muted('Aún no hay enlace ni número. Configúralo abajo.') : ''}` : ''}${inv.payment_method === 'ATH_PERSONAL' ? `${muted('ATH Móvil personal')}${S.settings.pay.athPersonalPhone ? `<div class="big" style="color:${COL.water}">${esc(S.settings.pay.athPersonalPhone)}</div>` : muted('Aún no hay número personal. Configúralo en Ajustes.')}` : ''}<div class="mt-s">${esc(paymentInstructions(inv.payment_method, S.settings))}</div></div>
+    <h2>Métodos de pago aceptados</h2>${muted('Toca varios para ofrecerlos todos en la misma factura. El primero que marques es el principal.')}<div class="chips mt-s">${[['ATH_MOVIL', 'ATH Business'], ['ATH_PERSONAL', 'ATH Personal'], ['PAYPAL', 'PayPal'], ['ZELLE', 'Zelle'], ['CHECK', 'Cheque'], ['CASH', 'Efectivo'], ['CARD', 'Tarjeta'], ['STRIPE', 'Stripe'], ['TRANSFER', 'Transf.']].map(([k, l]) => chip(l, invMethods(inv).includes(k), 'togPayment', { id: inv.id, v: k })).join('')}</div>
+    <div class="card mt" style="background:#f0f9ff;border-color:${COL.water}">${invMethods(inv).map((m) => `<div class="mt-s"><b>${esc(PAYMENT_LABEL[m] || m)}</b>${m === 'ATH_MOVIL' && athUrl(S.settings) ? `<div><a href="${esc(athUrl(S.settings))}" target="_blank" rel="noopener" style="word-break:break-all">${esc(athUrl(S.settings))}</a></div>` : ''}<div>${esc(paymentInstructions(m, S.settings))}</div></div>`).join('')}</div>
     <div class="mt"></div>${btn('🎨 Personalizar factura y logo', 'openPdfSettings', {}, 'ghost')}
     ${inv.status === 'DRAFT' ? btn('Eliminar borrador', 'delDraft', { id: inv.id }, 'sm danger') : ''}`;
   const footer = btn('📤 Enviar factura (preferencia del cliente)', 'sendInvoice', { id: inv.id }) + btn('✏️ Cambiar número de factura', 'renumInvoice', { id: inv.id }, 'sm ghost') + (inv.status !== 'PAID' && !inv.carried_to ? btn('💵 Registrar pago / abono', 'payInvoice', { id: inv.id }, 'ok') + btn('✓ Marcar como pagada (todo)', 'markPaid', { id: inv.id }, 'ghost') : '');
@@ -1086,7 +1086,7 @@ function pdfParts() {
   const tx = (path, label, ph = '') => fld(label, `<input data-setv="${path}" value="${esc(getPath(st, path) || '')}" placeholder="${esc(ph)}">`);
   const body = `<h2>Logo</h2><div class="card">${st.logo ? `<div style="background:#fff;border:1px solid var(--border);border-radius:12px;padding:10px;text-align:center"><img src="${st.logo.data}" alt="Logo" style="max-width:100%;max-height:110px"></div><div class="btns"><label class="btn sm ghost">Cambiar logo<input type="file" accept="image/*" hidden data-logo="1"></label>${btn('Quitar', 'delLogo', {}, 'sm danger')}</div>` : `${muted('Sube tu logo (PNG o JPG). Se reduce y se guarda en el teléfono.')}<div class="mt-s"></div><label class="btn">📷 Subir logo<input type="file" accept="image/*" hidden data-logo="1"></label>`}
     ${muted('El logo sale en la factura. En el informe de servicio se activa con su propio interruptor.', 'mt-s')}</div>
-    <h2>💳 Cobro con ATH Móvil Business</h2><div class="card">${fld('Enlace de pago ATH Móvil Business', `<input data-setv="pay.athLink" type="url" inputmode="url" autocapitalize="off" value="${esc(st.pay.athLink)}" placeholder="https://…">`)}${tx('pay.athPhone', 'Número ATH Móvil Business (opcional)', '939-405-7458')}${tx('pay.athPersonalPhone', 'Número ATH Móvil personal (opcional)', '787-000-0000')}${muted('El número personal se usa cuando eliges «ATH Personal» como método en una factura, para saber a cuál cuenta enviaron el dinero. Pega aquí tu enlace de ATH Móvil Business. Sale en la factura (PDF clicable y texto de WhatsApp) y en la pantalla de la factura. Si lo dejas vacío, solo se muestra el número.')}${st.pay.athLink ? `<div class="mt-s"><a href="${esc(athUrl(st))}" target="_blank" rel="noopener">Probar enlace ↗</a></div>` : ''}</div>
+    <h2>💳 Cobros y métodos de pago</h2><div class="card">${fld('Enlace de pago ATH Móvil Business', `<input data-setv="pay.athLink" type="url" inputmode="url" autocapitalize="off" value="${esc(st.pay.athLink)}" placeholder="https://…">`)}${tx('pay.athPhone', 'Número ATH Móvil Business (opcional)', '939-405-7458')}${tx('pay.athPersonalPhone', 'Número ATH Móvil personal (opcional)', '787-000-0000')}${tx('pay.paypal', 'PayPal: correo o enlace paypal.me (opcional)', 'correo@ejemplo.com')}${tx('pay.zelle', 'Zelle: correo o teléfono (opcional)', '787-000-0000')}${tx('pay.checkTo', 'Cheques a nombre de (opcional)', 'Elite Pool Service PR')}${tx('pay.bankInfo', 'Datos para transferencia bancaria (opcional)', 'Banco, ruta y cuenta')}${muted('El número personal se usa cuando eliges «ATH Personal» como método en una factura, para saber a cuál cuenta enviaron el dinero. Pega aquí tu enlace de ATH Móvil Business. Sale en la factura (PDF clicable y texto de WhatsApp) y en la pantalla de la factura. Si lo dejas vacío, solo se muestra el número.')}${st.pay.athLink ? `<div class="mt-s"><a href="${esc(athUrl(st))}" target="_blank" rel="noopener">Probar enlace ↗</a></div>` : ''}</div>
     <h2>👷 Equipo de trabajo</h2><div class="card">${tx('biz.team', 'Nombres separados por coma', 'Carlos, Luis')}${muted('Se usan en Compras para asignar quién compra o instala cada pieza. Si trabajas solo, déjalo con un nombre.')}</div>
     <h2>Datos del negocio</h2><div class="card">${tx('biz.name', 'Nombre')}${tx('biz.tagline', 'Lema (opcional)', 'Mantenimiento de piscinas')}${tx('biz.address', 'Dirección', 'Caguas, Puerto Rico')}${tx('biz.phone', 'Teléfono')}${tx('biz.email', 'Correo')}${tx('biz.regId', 'Registro / Núm. comerciante (opcional)')}${tx('biz.tech', 'Técnico por defecto (informe)')}</div>
     <h2>🧪 Productos químicos que uso</h2><div class="card">${chemSelects(chemPrefs(st.chem), 'data-setv-chem')}${muted('Son los productos predeterminados para calcular dosis. Cada propiedad puede tener los suyos (botón 🧪 en la propiedad).', 'mt-s')}</div>
@@ -1819,7 +1819,12 @@ const A = {
   newInvoice: () => openSheet('Factura individual', `${muted('Elige el cliente (periodo ' + todayISO().slice(0, 7) + ')')}<div class="chips mt-s">${activeClients().map((c) => chip(c.name, false, 'invFor', { id: c.id })).join('')}</div>`),
   genInv: (d) => { const c = find('clients', d.id); if (!createInvoiceFor(c)) return alert('No hay nada pendiente de facturar.'); const mine = T('invoices').filter((i) => i.client_id === c.id); const inv = mine.slice(-1)[0]; persist(); (inv && !c.bill_split) ? go('invoice', inv.id) : (toast('Se crearon las facturas por propiedad. Revísalas en Facturas.'), render()); },
   invFor: (d) => { closeSheet(); if (!createInvoiceFor(find('clients', d.id))) alert('Ese cliente ya tiene factura de este periodo o no tiene nada que facturar.'); },
-  setPayment: (d) => upsert('invoices', { ...find('invoices', d.id), payment_method: d.v }),
+  setPayment: (d) => upsert('invoices', { ...find('invoices', d.id), payment_method: d.v, payment_methods: [d.v] }),
+  togPayment: (d) => {
+    const inv = find('invoices', d.id), cur = invMethods(inv).slice(), i = cur.indexOf(d.v);
+    if (i >= 0) { if (cur.length === 1) return; cur.splice(i, 1); } else cur.push(d.v);
+    upsert('invoices', { ...inv, payment_method: cur[0], payment_methods: cur });
+  },
   sendReceipt: (d) => { const p = find('payments', d.id), c = p && find('clients', p.client_id); if (c) openDispatch(c.id, 'RECEIPT', buildReceiptDoc(c, p, S.settings, S.db)); },
   markPaid: (d) => {
     const inv = find('invoices', d.id), bal = invBalance(inv, S.db);

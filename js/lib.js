@@ -185,8 +185,8 @@ function routeUrl(props) {
 /* ---------- facturación ---------- */
 const ATH_BUSINESS_PHONE = '939-405-7458';
 const STATUS_LABEL = { PENDING: 'Pendiente', SENT: 'Enviada', PAID: 'Pagada', OVERDUE: 'Vencida', CARRIED: 'Pasada a factura nueva' };
-const PAY_METHODS = { ATH_MOVIL: 'ATH Móvil Business', ATH_PERSONAL: 'ATH Móvil personal', EFECTIVO: 'Efectivo', CHEQUE: 'Cheque', TARJETA: 'Tarjeta', TRANSFER: 'Transferencia' };
-const PAYMENT_LABEL = { ATH_MOVIL: 'ATH Móvil Business', ATH_PERSONAL: 'ATH Móvil (personal)', CARD: 'Tarjeta de crédito', STRIPE: 'Stripe (enlace de pago)', TRANSFER: 'Transferencia' };
+const PAY_METHODS = { ATH_MOVIL: 'ATH Móvil Business', ATH_PERSONAL: 'ATH Móvil personal', EFECTIVO: 'Efectivo', CHEQUE: 'Cheque', TARJETA: 'Tarjeta', TRANSFER: 'Transferencia', PAYPAL: 'PayPal', ZELLE: 'Zelle', CHECK: 'Cheque', CASH: 'Efectivo' };
+const PAYMENT_LABEL = { ATH_MOVIL: 'ATH Móvil Business', ATH_PERSONAL: 'ATH Móvil (personal)', CARD: 'Tarjeta de crédito', STRIPE: 'Stripe (enlace de pago)', TRANSFER: 'Transferencia', PAYPAL: 'PayPal', ZELLE: 'Zelle', CHECK: 'Cheque', CASH: 'Efectivo' };
 function effectiveStatus(inv, today) {
   if (inv.status === 'PAID') return 'PAID';
   if (inv.carried_to) return 'CARRIED';
@@ -205,8 +205,32 @@ function paymentInstructions(m, cfg) {
     return ph ? `Pague por ATH Móvil Business al ${ph} (${nm}).` : 'Coordine su pago por ATH Móvil Business con nosotros.';
   }
   if (m === 'ATH_PERSONAL') { const ph = cfg && cfg.pay ? (cfg.pay.athPersonalPhone || '').trim() : ''; return ph ? `Envíe su pago por ATH Móvil (personal) al ${ph}.` : 'Coordine su pago por ATH Móvil con nosotros.'; }
+  if (m === 'PAYPAL') { const v = ((cfg && cfg.pay && cfg.pay.paypal) || '').trim(); return v ? `Pague por PayPal: ${/^[^@\s]+@[^@\s]+$/.test(v) ? 'envíe a ' + v : v}` : 'Coordine su pago por PayPal con nosotros.'; }
+  if (m === 'ZELLE') { const v = ((cfg && cfg.pay && cfg.pay.zelle) || '').trim(); return v ? `Pague por Zelle a ${v}.` : 'Coordine su pago por Zelle con nosotros.'; }
+  if (m === 'CHECK') { const v = ((cfg && cfg.pay && cfg.pay.checkTo) || '').trim() || (cfg && cfg.biz && cfg.biz.name) || 'Elite Pool Service PR'; return `Cheque a nombre de ${v}.`; }
+  if (m === 'CASH') return 'Pago en efectivo: entréguelo a su técnico o coordine con nosotros.';
+  if (m === 'TRANSFER' && cfg && cfg.pay && (cfg.pay.bankInfo || '').trim()) return `Transferencia: ${cfg.pay.bankInfo.trim()}`;
   if (m === 'CARD' || m === 'STRIPE') return 'Le enviaremos un enlace seguro de pago con tarjeta.';
   return 'Coordine su transferencia con nosotros; le daremos los datos bancarios.';
+}
+/** Métodos de pago aceptados en la factura (puede haber varios); el primero es el principal. */
+const invMethods = (inv) => (Array.isArray(inv.payment_methods) && inv.payment_methods.length ? inv.payment_methods : [inv.payment_method || 'ATH_MOVIL']);
+const paymentInstructionsAll = (inv, cfg) => { const ms = invMethods(inv); return ms.length === 1 ? paymentInstructions(ms[0], cfg) : 'Puede pagar de cualquiera de estas formas:\n' + ms.map((m) => '• ' + (PAYMENT_LABEL[m] || m) + ': ' + paymentInstructions(m, cfg)).join('\n'); };
+/** Filas del cuadro de pago del PDF para todos los métodos de la factura. */
+function payMethodRows(inv, cfg, th, o, big) {
+  const rows = [];
+  invMethods(inv).forEach((m) => {
+    rows.push({ t: PAYMENT_LABEL[m] || m, size: 11, b: true });
+    if (inv.status === 'PAID') return;
+    if (m === 'ATH_MOVIL') {
+      const link = athUrl(cfg), ph = (cfg.pay.athPhone || '').trim();
+      if (link) rows.push({ t: 'Pagar con ATH Móvil Business:', size: 10, b: true }, { t: 'TOQUE AQUÍ PARA PAGAR AHORA', size: 11, b: true, c: th.acc, link });
+      if (ph) rows.push({ t: `ATH Móvil Business: ${ph}`, size: link ? 10 : big, b: true, c: link ? INK : th.acc });
+    } else if (m === 'ATH_PERSONAL' && (cfg.pay.athPersonalPhone || '').trim()) rows.push({ t: `ATH Móvil personal: ${cfg.pay.athPersonalPhone.trim()}`, size: big, b: true, c: th.acc });
+    else if (m === 'PAYPAL' && /^https?:\/\//i.test((cfg.pay.paypal || '').trim())) rows.push({ t: 'TOQUE AQUÍ PARA PAGAR CON PAYPAL', size: 11, b: true, c: th.acc, link: cfg.pay.paypal.trim() });
+    if (o.instructions && m !== 'ATH_MOVIL') rows.push({ t: paymentInstructions(m, cfg), size: 9.5, c: GREY });
+  });
+  return rows;
 }
 /** Cuota mensual + piezas INSTALADAS + órdenes COMPLETADAS. */
 /** Texto del cobro del cliente: «$125.00 / mes» o «$35.00 por servicio». */
@@ -284,7 +308,7 @@ function buildInvoice(client, db, period, today, onlyProp) {
 const DEFAULT_SETTINGS = {
   biz: { name: 'Elite Pool Service PR', tagline: '', address: '', phone: '', email: '', regId: '', tech: '', team: 'Técnico 1, Técnico 2' },
   logo: null,
-  pay: { athLink: '', athPhone: ATH_BUSINESS_PHONE, athPersonalPhone: '' },
+  pay: { athLink: '', athPhone: ATH_BUSINESS_PHONE, athPersonalPhone: '', paypal: '', zelle: '', checkTo: '', bankInfo: '' },
   invoice: {
     logo: true, showName: true, bizInfo: true, number: true, dates: true, clientInfo: true, itemType: true, subtotals: true,
     payBox: true, instructions: true, terms: true, stamp: true, footer: true,
@@ -1057,7 +1081,7 @@ function buildInvoiceDoc(client, inv, cfgIn, db) {
   const prop = db ? (db.properties.find((p) => p.id === inv.property_id) || db.properties.find((p) => p.client_id === client.id)) : null;
   let text = `🧾 *${cfg.biz.name}* — Factura ${o.number ? 'N° ' + num : inv.period}\nCliente: ${client.name}\nVence: ${fmtDate(inv.due_date)}${termsLabel(inv.terms) ? ' (' + termsLabel(inv.terms) + ')' : ''}\n\n`;
   text += inv.lines.map((l) => `• ${l.description}: ${money(l.amount)}`).join('\n');
-  text += `\n\n*Total: ${money(inv.total_amount)}*${db && invPaid(inv, db) > 0 && inv.status !== 'PAID' ? `\nAbonos: -${money(invPaid(inv, db))}\n*Balance pendiente: ${money(invBalance(inv, db))}*` : ''}\n${paymentInstructions(inv.payment_method, cfg)}\n\n${o.footerText || ''}`;
+  text += `\n\n*Total: ${money(inv.total_amount)}*${db && invPaid(inv, db) > 0 && inv.status !== 'PAID' ? `\nAbonos: -${money(invPaid(inv, db))}\n*Balance pendiente: ${money(invBalance(inv, db))}*` : ''}\n${paymentInstructionsAll(inv, cfg)}\n\n${o.footerText || ''}`;
 
   const lay = INV_LAYOUTS.some((x) => x[0] === o.layout) ? o.layout : 'twocol', two = true, cmp = false, rec = false, side = lay === 'side', plain = lay === 'plain', sum = lay === 'summary', flat = plain;
   const L = [];
@@ -1119,17 +1143,8 @@ function buildInvoiceDoc(client, inv, cfgIn, db) {
   if (side) {
     const rr = [];
     if (o.payBox) {
-      rr.push({ t: PAYMENT_LABEL[inv.payment_method] || inv.payment_method, size: 11, b: true });
+      rr.push(...payMethodRows(inv, cfg, th, o, 12));
       if (inv.status === 'PAID') rr.push({ t: 'Pago recibido. ¡Gracias!', size: 10, c: LC.ok, b: true });
-      else {
-        if (inv.payment_method === 'ATH_MOVIL') {
-          const link = athUrl(cfg), ph = (cfg.pay.athPhone || '').trim();
-          if (link) rr.push({ t: 'Pagar con ATH Móvil Business:', size: 10, b: true }, { t: 'TOQUE AQUÍ PARA PAGAR AHORA', size: 11, b: true, c: th.acc, link });
-          if (ph) rr.push({ t: `ATH Móvil Business: ${ph}`, size: link ? 10 : 12, b: true, c: link ? INK : th.acc });
-        }
-        if (inv.payment_method === 'ATH_PERSONAL' && (cfg.pay.athPersonalPhone || '').trim()) rr.push({ t: `ATH Móvil personal: ${cfg.pay.athPersonalPhone.trim()}`, size: 12, b: true, c: th.acc });
-        if (o.instructions && inv.payment_method !== 'ATH_MOVIL') rr.push({ t: paymentInstructions(inv.payment_method, cfg), size: 9.5, c: GREY });
-      }
     }
     if (tl) rr.push({ t: `Condiciones: ${tl}`, size: 9.5, c: GREY });
     if (o.terms && o.termsText && o.termsText.trim()) rr.push({ t: o.termsText.trim(), size: 9, c: GREY });
@@ -1137,17 +1152,8 @@ function buildInvoiceDoc(client, inv, cfgIn, db) {
   } else {
   const termsBlock = o.terms && o.termsText && o.termsText.trim() ? o.termsText.trim() : '';
   if (o.payBox) {
-    const rows = [{ t: 'MÉTODO DE PAGO', size: 8.5, b: true, c: GREY }, { t: PAYMENT_LABEL[inv.payment_method] || inv.payment_method, size: 11, b: true }];
+    const rows = [{ t: invMethods(inv).length > 1 ? 'MÉTODOS DE PAGO' : 'MÉTODO DE PAGO', size: 8.5, b: true, c: GREY }, ...payMethodRows(inv, cfg, th, o, 15)];
     if (inv.status === 'PAID') rows.push({ t: 'Pago recibido. ¡Gracias!', size: 10, c: LC.ok, b: true });
-    else {
-      if (inv.payment_method === 'ATH_MOVIL') {
-        const link = athUrl(cfg), ph = (cfg.pay.athPhone || '').trim();
-        if (link) rows.push({ t: 'Pagar con ATH Móvil Business:', size: 10, b: true }, { t: 'TOQUE AQUÍ PARA PAGAR AHORA', size: 11, b: true, c: th.acc, link });
-        if (ph) rows.push({ t: `ATH Móvil Business: ${ph}`, size: link ? 10 : 15, b: true, c: link ? INK : th.acc });
-      }
-      if (inv.payment_method === 'ATH_PERSONAL' && (cfg.pay.athPersonalPhone || '').trim()) rows.push({ t: `ATH Móvil personal: ${cfg.pay.athPersonalPhone.trim()}`, size: 15, b: true, c: th.acc });
-      if (o.instructions && !(inv.payment_method === 'ATH_MOVIL')) rows.push({ t: paymentInstructions(inv.payment_method, cfg), size: 9.5, c: GREY });
-    }
     const right = [{ t: 'CONDICIONES', size: 8.5, b: true, c: GREY }];
     if (tl) right.push({ t: tl, size: 11, b: true }, { t: `Vence: ${fmtDate(inv.due_date)}`, size: 9.5, c: GREY });
     if (termsBlock) right.push({ t: termsBlock, size: 9, c: GREY });
@@ -1157,11 +1163,11 @@ function buildInvoiceDoc(client, inv, cfgIn, db) {
       if (termsBlock) L.push({ space: 4 }, { t: 'TÉRMINOS', size: 8.5, b: true, c: GREY }, { t: termsBlock, size: 9, c: GREY });
     }
   } else {
-    if (o.instructions && inv.status !== 'PAID') L.push({ t: paymentInstructions(inv.payment_method, cfg), size: 10 });
+    if (o.instructions && inv.status !== 'PAID') L.push({ t: paymentInstructionsAll(inv, cfg), size: 10 });
     if (termsBlock) L.push({ space: 4 }, { t: 'TÉRMINOS', size: 8.5, b: true, c: GREY }, { t: termsBlock, size: 9, c: GREY });
   }
   }
-  if (o.payBox && inv.payment_method === 'ATH_MOVIL' && inv.status !== 'PAID' && athUrl(cfg)) L.push({ qr: { url: athUrl(cfg), bg: plain ? [1, 1, 1] : th.soft, border: th.edge } });
+  if (o.payBox && invMethods(inv).includes('ATH_MOVIL') && inv.status !== 'PAID' && athUrl(cfg)) L.push({ qr: { url: athUrl(cfg), bg: plain ? [1, 1, 1] : th.soft, border: th.edge } });
 
   const meta = [];
   if (rec) {
@@ -1519,7 +1525,7 @@ function backupSheets(db) {
   const props = [['Cliente', 'Dirección', 'Municipio', 'Días de servicio', 'Fechas específicas (Airbnb)', 'Código de portón', 'Notas de acceso', 'Latitud', 'Longitud', 'Cuerpos de agua', 'Precio propio ($)']];
   db.properties.forEach((p) => props.push([cname(p.client_id), p.address, p.municipality, (p.service_days || []).map((d) => DN[d]).join(', '), (p.dates || []).map((x) => x.d + (x.t ? ' ' + x.t : '')).join('; '), p.gate_code || '', p.access_notes || '', p.lat ?? '', p.lng ?? '', db.waterBodies.filter((w) => w.property_id === p.id).map((w) => `${w.name} (${w.gallons} gal)`).join('; '), p.fee != null && p.fee !== '' ? +p.fee : '']));
   const facturas = [['Número', 'Cliente', 'Período', 'Vence', 'Total', 'Estado', 'Método de pago']];
-  db.invoices.forEach((i) => facturas.push([invNumber(i, db), cname(i.client_id), i.period, i.due_date, +i.total_amount || 0, STATUS_LABEL[effectiveStatus(i, todayISO())] || i.status, PAYMENT_LABEL[i.payment_method] || i.payment_method]));
+  db.invoices.forEach((i) => facturas.push([invNumber(i, db), cname(i.client_id), i.period, i.due_date, +i.total_amount || 0, STATUS_LABEL[effectiveStatus(i, todayISO())] || i.status, invMethods(i).map((m) => PAYMENT_LABEL[m] || m).join(' / ') || i.payment_method]));
   const gastos = [['Fecha', 'Comercio', 'Subtotal', 'IVU', 'Total', 'Método', 'Cliente', 'Nota']], compras = [['Fecha', 'Comercio', 'Producto', 'Cant.', 'Monto', 'Categoría', 'Tipo', 'Tamaño']];
   (db.expenses || []).slice().sort((x, y) => (y.date || '').localeCompare(x.date || '')).forEach((e) => {
     gastos.push([e.date, e.vendor, +e.subtotal || 0, +e.tax || 0, +e.total || 0, PAY_METHODS[e.method] || e.method || '', cname(e.client_id), e.note || '']);
@@ -1604,4 +1610,4 @@ async function processPhoto(file, kind, coords) {
   return { uri: cv.toDataURL('image/jpeg', 0.72), w, h };
 }
 
-if (typeof module !== 'undefined') module.exports = { rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };
+if (typeof module !== 'undefined') module.exports = { invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };
