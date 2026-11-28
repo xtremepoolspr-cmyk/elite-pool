@@ -12,6 +12,10 @@ const WORK_ORDER_TEMPLATES = {
   'Reparación de Equipos': ['Diagnosticar falla', 'Cerrar válvulas / apagar breaker', 'Reemplazar pieza', 'Probar funcionamiento', 'Limpiar área de trabajo'],
   'Lavado con Ácido': ['Bajar nivel de agua', 'Apagar equipos y proteger drenajes', 'Aplicar ácido y cepillar', 'Enjuagar y neutralizar', 'Llenar y balancear el agua'],
   'Prueba de Presión / Fugas': ['Aislar líneas', 'Presurizar y monitorear', 'Localizar fuga', 'Documentar hallazgos', 'Presentar recomendación'],
+  'Lavado a Presión': ['Inspeccionar el área y proteger plantas/objetos', 'Preparar equipo y detergente', 'Lavar a presión', 'Enjuagar', 'Revisión final con el cliente'],
+  'Pintura': ['Proteger pisos y áreas cercanas', 'Preparar superficie (lijar / sellar)', 'Aplicar pintura (primera mano)', 'Segunda mano / retoques', 'Limpieza y revisión final'],
+  'Mantenimiento de Áreas / Facilidades': ['Recorrer el área', 'Limpieza y recogido', 'Reparaciones menores', 'Revisión final con el cliente'],
+  'Otro servicio': ['Realizar el trabajo', 'Limpiar área de trabajo', 'Revisión final con el cliente'],
   'Limpieza Profunda de Filtro': ['Apagar bomba y despresurizar', 'Desmontar filtro', 'Lavar cartuchos / arena / DE', 'Revisar empaques y o-rings', 'Armar y purgar aire'],
 };
 const mkChecklist = (prefix, labels = DEFAULT_CHECKLIST) => labels.map((label, i) => ({ id: `${prefix}_c${i}`, label, done: false }));

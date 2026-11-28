@@ -234,7 +234,7 @@ function payMethodRows(inv, cfg, th, o, big) {
 }
 /** Cuota mensual + piezas INSTALADAS + órdenes COMPLETADAS. */
 /** Texto del cobro del cliente: «$125.00 / mes» o «$35.00 por servicio». */
-const feeLabel = (c) => `${money(c.monthly_fee)} ${c.fee_type === 'PER_SERVICE' ? 'por servicio' : '/ mes'}`;
+const feeLabel = (c) => (c.fee_type === 'JOBS' ? 'Solo trabajos (se cobra por orden)' : `${money(c.monthly_fee)} ${c.fee_type === 'PER_SERVICE' ? 'por servicio' : '/ mes'}`);
 /** Precio de una propiedad: el suyo si lo tiene; si no, el del cliente. */
 const propFee = (p, c) => (p && p.fee != null && p.fee !== '' && +p.fee >= 0 ? +p.fee : +c.monthly_fee || 0);
 const propFeeLabel = (p, c) => `${money(propFee(p, c))} ${c.fee_type === 'PER_SERVICE' ? 'por servicio' : '/ mes'}${p && p.fee != null && p.fee !== '' ? ' (precio propio)' : ' (precio del cliente)'}`;
@@ -268,20 +268,20 @@ function buildInvoice(client, db, period, today, onlyProp) {
       if (!vs.length || !(fee > 0)) return;
       stopIds.push(...vs.map((s) => s.id));
       const days = vs.map((s) => fmtDate(dateOf(s)).replace(/ \d{4}$/, '')).join(', ');
-      lines.push({ description: `Mantenimiento de piscina${multi ? ' — ' + p.address : ''} — ${vs.length} visita${vs.length > 1 ? 's' : ''} × ${money(fee)} (${days})`, amount: Math.round(vs.length * fee * 100) / 100, kind: 'VISIT' });
+      lines.push({ description: `${client.service_name || 'Mantenimiento de piscina'}${multi ? ' — ' + p.address : ''} — ${vs.length} visita${vs.length > 1 ? 's' : ''} × ${money(fee)} (${days})`, amount: Math.round(vs.length * fee * 100) / 100, kind: 'VISIT' });
     });
-  } else {
+  } else if (client.fee_type !== 'JOBS') {
     const myProps = scope;
     if (onlyProp || myProps.some((p) => p.fee != null && p.fee !== '')) {
-      myProps.forEach((p) => { const fee = propFee(p, client); if (fee > 0) lines.push({ description: `Cuota mensual de mantenimiento — ${p.address}`, amount: fee, kind: 'FEE' }); });
-    } else if (client.monthly_fee > 0) lines.push({ description: 'Cuota mensual de mantenimiento de piscina', amount: client.monthly_fee, kind: 'FEE' });
+      myProps.forEach((p) => { const fee = propFee(p, client); if (fee > 0) lines.push({ description: `${client.service_name ? 'Cuota mensual — ' + client.service_name : 'Cuota mensual de mantenimiento'} — ${p.address}`, amount: fee, kind: 'FEE' }); });
+    } else if (client.monthly_fee > 0) lines.push({ description: client.service_name ? `Cuota mensual — ${client.service_name}` : 'Cuota mensual de mantenimiento de piscina', amount: client.monthly_fee, kind: 'FEE' });
   }
   const stopProp = (id) => { const st = db.stops.find((x) => x.id === id); return st ? st.property_id : null; };
   const firstId = allProps[0] && allProps[0].id;
   const items = db.shoppingItems.filter((i) => i.client_id === client.id && i.status === 'INSTALLED' && (!onlyProp || (stopProp(i.stop_id) || firstId) === onlyProp.id));
   items.forEach((i) => lines.push({ description: i.item_name, amount: i.price, kind: 'PART', ref_id: i.id }));
   const orders = db.workOrders.filter((w) => w.client_id === client.id && w.status === 'DONE' && (!onlyProp || (w.property_id || firstId) === onlyProp.id));
-  orders.forEach((w) => lines.push({ description: `${w.type}${w.description ? ' — ' + w.description : ''}`, amount: w.price, kind: 'WORK_ORDER', ref_id: w.id }));
+  orders.forEach((w) => lines.push({ description: `${w.type}${w.description ? ' — ' + w.description : ''}${+w.qty > 0 && +w.rate > 0 ? ` (${(+w.qty).toLocaleString('en-US')} pies² × ${money(w.rate)})` : ''}`, amount: w.price, kind: 'WORK_ORDER', ref_id: w.id }));
   const newCount = lines.length;
   // saldo anterior: facturas anteriores con balance pendiente se suman a esta
   const carryIds = [];
@@ -328,6 +328,7 @@ const DEFAULT_SETTINGS = {
   auto: { invoices: true, last: '' },
   notify: { on: false, time: '05:00' },
   mileage: { extraMi: '', rate: '' },
+  jobTypes: [],
   report: {
     logo: false, showName: true, bizInfo: true, clientBlock: true, times: true, tech: true, readings: true, ideal: true, previous: true,
     summary: true, doses: true, equipment: false, checklist: true, notes: true, parts: true, photos: true, footer: true,
@@ -352,6 +353,7 @@ const tierPrice = (gal, tiers) => { const t = (tiers || []).filter((x) => +x.upT
 function mergeSettings(saved) {
   const out = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
   if (saved && typeof saved === 'object') {
+    if (Array.isArray(saved.jobTypes)) out.jobTypes = saved.jobTypes.filter((x) => typeof x === 'string' && x.trim());
     if (saved && Array.isArray(saved.catalog)) out.catalog = saved.catalog.filter((x) => x && x.name).map((x) => ({ name: String(x.name), price: +x.price || 0 }));
     for (const k of ['biz', 'pay', 'invoice', 'quote', 'report', 'receipt', 'auto', 'notify', 'mileage']) if (saved[k] && typeof saved[k] === 'object') Object.assign(out[k], saved[k]);
     // migración: antes el código de condiciones se guardaba en invoice.terms (compartido con el interruptor de términos)
@@ -1520,7 +1522,7 @@ function backupSheets(db) {
   db.clients.forEach((c) => {
     const props = db.properties.filter((p) => p.client_id === c.id), p = props[0] || {};
     const wbs = db.waterBodies.filter((w) => props.some((x) => x.id === w.property_id)).map((w) => `${w.name} (${w.gallons} gal)`).join('; ');
-    clientes.push([c.name, c.status === 'ACTIVE' ? 'Activo' : 'Archivado', c.phone, c.email, c.fee_type === 'PER_SERVICE' ? 'Por servicio' : 'Mensual', +c.monthly_fee || 0, CH[c.dispatch_channel_pref] || '', FM[c.dispatch_format_pref] || '', props.map((x) => x.address).join(' | '), p.municipality || '', p.gate_code || '', p.access_notes || '', p.lat ?? '', p.lng ?? '', wbs, (c.tags || []).join(', '), c.notes || '']);
+    clientes.push([c.name, c.status === 'ACTIVE' ? 'Activo' : 'Archivado', c.phone, c.email, c.fee_type === 'PER_SERVICE' ? 'Por servicio' : c.fee_type === 'JOBS' ? 'Solo trabajos' : 'Mensual', +c.monthly_fee || 0, CH[c.dispatch_channel_pref] || '', FM[c.dispatch_format_pref] || '', props.map((x) => x.address).join(' | '), p.municipality || '', p.gate_code || '', p.access_notes || '', p.lat ?? '', p.lng ?? '', wbs, (c.tags || []).join(', '), c.notes || '']);
   });
   const props = [['Cliente', 'Dirección', 'Municipio', 'Días de servicio', 'Fechas específicas (Airbnb)', 'Código de portón', 'Notas de acceso', 'Latitud', 'Longitud', 'Cuerpos de agua', 'Precio propio ($)']];
   db.properties.forEach((p) => props.push([cname(p.client_id), p.address, p.municipality, (p.service_days || []).map((d) => DN[d]).join(', '), (p.dates || []).map((x) => x.d + (x.t ? ' ' + x.t : '')).join('; '), p.gate_code || '', p.access_notes || '', p.lat ?? '', p.lng ?? '', db.waterBodies.filter((w) => w.property_id === p.id).map((w) => `${w.name} (${w.gallons} gal)`).join('; '), p.fee != null && p.fee !== '' ? +p.fee : '']));

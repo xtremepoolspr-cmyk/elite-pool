@@ -1,7 +1,7 @@
 /* Elite Pool Service PR — PWA (sin dependencias). Estado local en IndexedDB, funciona offline. */
 'use strict';
 
-const APP_VERSION = 'v52 · Factura por propiedad y más métodos de pago';
+const APP_VERSION = 'v54 · Otros servicios, tipos propios y pie²';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -445,8 +445,9 @@ function stopView(id) {
     ${stop.status === 'PENDING' ? `<div class="card"><div class="btns">${btn('↪ Pasar a otro día', 'moveSheet', { ids: stop.id }, 'ghost')}${btn('Quitar de esta ruta', 'dropStops', { ids: stop.id, back: '1' }, 'sm ghost')}</div></div>` : ''}
     ${prop.photo && prop.photo.uri ? `<div class="card"><b>Foto de referencia</b><img class="refimg mt-s" src="${prop.photo.uri}" alt="Foto de la propiedad" data-act="viewRef" data-id="${prop.id}"></div>` : `<div class="card"><b>Foto de referencia</b>${muted('Aún no hay foto del frente.')}<div class="btns"><label class="btn sm">📷 Tomar foto del frente<input type="file" accept="image/*" capture="environment" hidden data-ref="${prop.id}"></label></div></div>`}
     <div class="card note"><b>Notas de acceso</b><div>🔑 Portón: ${esc(prop.gate_code || 'sin código')}</div><div>${esc(prop.access_notes || 'Sin notas.')}</div>${client.notes ? muted('Cliente: ' + esc(client.notes), 'mt-s') : ''}</div>`;
-  h += '<h2>Cuerpos de agua en esta parada</h2><div class="chips">' + wbs.map((w) => chip(`${w.name} · ${w.gallons.toLocaleString('es-PR')} gal`, stop.active_water_body_ids.includes(w.id), locked ? 'noop' : 'toggleWb', { stop: stop.id, wb: w.id })).join('') + '</div>';
-  wbs.filter((w) => stop.active_water_body_ids.includes(w.id)).forEach((w) => {
+  const poolStop = !client.service_name;
+  if (poolStop) h += '<h2>Cuerpos de agua en esta parada</h2><div class="chips">' + wbs.map((w) => chip(`${w.name} · ${w.gallons.toLocaleString('es-PR')} gal`, stop.active_water_body_ids.includes(w.id), locked ? 'noop' : 'toggleWb', { stop: stop.id, wb: w.id })).join('') + '</div>';
+  (poolStop ? wbs : []).filter((w) => stop.active_water_body_ids.includes(w.id)).forEach((w) => {
     const r = T('readings').find((x) => x.stop_id === stop.id && x.water_body_id === w.id);
     const key = `${stop.id}_${w.id}`;
     h += `<h2>🧪 ${esc(w.name)}</h2>` + readingForm(key, w.gallons, draftOf(key, r), { stop: stop.id, wb: w.id }, 'saveStopReading', { stop: stop.id, wb: w.id, key }, 'Guardar lecturas');
@@ -465,10 +466,14 @@ function stopView(id) {
 
 function photoStrip(ownerType, ownerId) {
   const photos = T('photos').filter((p) => p.owner_type === ownerType && p.owner_id === ownerId);
-  const lbl = (kind, text) => `<label class="btn sm ghost">${text}<input type="file" accept="image/*" capture="environment" hidden data-photo="${kind}" data-owner="${ownerType}" data-id="${ownerId}"></label>`;
-  return `<div class="btns" style="margin:0 0 8px">${lbl('BEFORE', '📷 Antes')}${lbl('AFTER', '📷 Después')}</div>
-    ${photos.length ? '' : muted('Sin fotos todavía. El sello de fecha, hora y GPS se imprime dentro de la foto.')}
-    <div class="photos">${photos.map((p) => `<div><img src="${p.uri}" alt="${p.kind}"><button class="btn sm ghost mt-s" data-act="delPhoto" data-id="${p.id}">Eliminar</button></div>`).join('')}</div>`;
+  const inp = (kind, cam) => `<input type="file" accept="image/*"${cam ? ' capture="environment"' : ' multiple'} hidden data-photo="${kind}" data-owner="${ownerType}" data-id="${ownerId}">`;
+  const group = (kind, title) => {
+    const list = photos.filter((p) => p.kind === kind);
+    return `<div class="card"><div class="row between"><b>${title} (${list.length})</b></div>
+      <div class="btns mt-s"><label class="btn sm ghost">📷 Tomar foto${inp(kind, true)}</label><label class="btn sm ghost">🖼 Elegir varias${inp(kind, false)}</label></div>
+      ${list.length ? `<div class="photos mt-s">${list.map((p) => `<div><img src="${p.uri}" alt="${p.kind}"><button class="btn sm ghost mt-s" data-act="delPhoto" data-id="${p.id}">Eliminar</button></div>`).join('')}</div>` : ''}</div>`;
+  };
+  return `${photos.length ? '' : muted('Puedes añadir todas las fotos que quieras. El sello de fecha, hora y GPS se imprime dentro de la foto.')}${group('BEFORE', 'Antes')}${group('AFTER', 'Después')}`;
 }
 
 /* =====================================================================
@@ -530,7 +535,7 @@ function clientView(id) {
 /* formularios genéricos (hoja inferior) */
 const CLIENT_F = [
   { k: 'name', l: 'Nombre', req: 1 }, { k: 'phone', l: 'Teléfono (WhatsApp)', t: 'tel', ph: '787-555-0100' }, { k: 'email', l: 'Email', t: 'email' },
-  { k: 'fee_type', l: 'Tipo de cobro', t: 'choice', o: [['MONTHLY', 'Mensual'], ['PER_SERVICE', 'Por servicio']] }, { k: 'monthly_fee', l: 'Monto ($): por mes o por cada visita', t: 'number' }, { k: 'bill_split', l: 'Si tiene varias propiedades: facturar', t: 'choice', o: [['ALL', 'Todo en una factura'], ['PROP', 'Una factura por propiedad']] }, { k: 'billing', l: 'Si cobras por servicio: cuándo facturar', t: 'choice', o: [['EOM', 'Acumulado (a fin de mes)'], ['EACH', 'Cada servicio, el mismo día']] }, { k: 'tags', l: 'Etiquetas (separadas por coma)', ph: 'Caguas, Residencial' },
+  { k: 'fee_type', l: 'Tipo de cobro', t: 'choice', o: [['MONTHLY', 'Mensual'], ['PER_SERVICE', 'Por servicio'], ['JOBS', 'Solo trabajos (lavado a presión, pintura, etc.; sin ruta)']] }, { k: 'service_name', l: 'Servicio que se le hace (déjalo vacío si es piscina)', ph: 'Ej.: Lavado a presión' }, { k: 'monthly_fee', l: 'Monto ($): por mes o por cada visita (déjalo en 0 si es solo trabajos)', t: 'number' }, { k: 'bill_split', l: 'Si tiene varias propiedades: facturar', t: 'choice', o: [['ALL', 'Todo en una factura'], ['PROP', 'Una factura por propiedad']] }, { k: 'billing', l: 'Si cobras por servicio: cuándo facturar', t: 'choice', o: [['EOM', 'Acumulado (a fin de mes)'], ['EACH', 'Cada servicio, el mismo día']] }, { k: 'tags', l: 'Etiquetas (separadas por coma)', ph: 'Caguas, Residencial' },
   { k: 'channel', l: 'Canal de envío predeterminado', t: 'choice', o: CHANNELS }, { k: 'format', l: 'Formato de envío predeterminado', t: 'choice', o: FORMATS }, { k: 'notes', l: 'Notas', t: 'area' },
 ];
 const PROP_F = [
@@ -556,7 +561,7 @@ function formFieldHtml(f, val) {
 function openForm(kind, id, parent) {
   const defs = { client: [CLIENT_F, 'cliente'], prop: [PROP_F, 'propiedad'], wb: [WB_F, 'cuerpo de agua'], equip: [EQ_F, 'equipo'] }[kind];
   let v = {};
-  if (kind === 'client') { const c = id && find('clients', id); v = c ? { name: c.name, phone: c.phone, email: c.email, fee_type: c.fee_type || 'MONTHLY', bill_split: c.bill_split === 'PROP' ? 'PROP' : 'ALL', monthly_fee: c.monthly_fee, tags: c.tags.join(', '), channel: c.dispatch_channel_pref, format: c.dispatch_format_pref, notes: c.notes } : { channel: 'WHATSAPP', format: 'TEXT', fee_type: 'MONTHLY', monthly_fee: 0 }; }
+  if (kind === 'client') { const c = id && find('clients', id); v = c ? { name: c.name, phone: c.phone, email: c.email, fee_type: c.fee_type || 'MONTHLY', service_name: c.service_name || '', bill_split: c.bill_split === 'PROP' ? 'PROP' : 'ALL', monthly_fee: c.monthly_fee, tags: c.tags.join(', '), channel: c.dispatch_channel_pref, format: c.dispatch_format_pref, notes: c.notes } : { channel: 'WHATSAPP', format: 'TEXT', fee_type: 'MONTHLY', monthly_fee: 0 }; }
   if (kind === 'prop') { const p = id && find('properties', id); v = p ? { ...p } : {}; }
   if (kind === 'wb') { const w = id && find('waterBodies', id); v = w ? { ...w } : { type: 'Pool' }; }
   if (kind === 'equip') { const e = id && find('equipment', id); v = e ? { ...e } : { status: 'OK' }; }
@@ -573,7 +578,7 @@ function submitForm() {
   if (F.kind === 'client') {
     const old = F.id && find('clients', F.id);
     const cid = old ? old.id : uid('c');
-    upsert('clients', { ...(old || {}), id: cid, name: g('name'), phone: g('phone'), email: g('email'), dispatch_channel_pref: g('channel') || 'WHATSAPP', dispatch_format_pref: g('format') || 'TEXT', status: old ? old.status : 'ACTIVE', notes: g('notes'), fee_type: g('fee_type') === 'PER_SERVICE' ? 'PER_SERVICE' : 'MONTHLY', bill_split: g('bill_split') === 'PROP' ? 'PROP' : 'ALL', monthly_fee: toNum(g('monthly_fee')) || 0, tags: g('tags').split(',').map((t) => t.trim()).filter(Boolean) });
+    upsert('clients', { ...(old || {}), id: cid, name: g('name'), phone: g('phone'), email: g('email'), dispatch_channel_pref: g('channel') || 'WHATSAPP', dispatch_format_pref: g('format') || 'TEXT', status: old ? old.status : 'ACTIVE', notes: g('notes'), fee_type: ['PER_SERVICE', 'JOBS'].includes(g('fee_type')) ? g('fee_type') : 'MONTHLY', bill_split: g('bill_split') === 'PROP' ? 'PROP' : 'ALL', service_name: g('service_name').trim(), monthly_fee: toNum(g('monthly_fee')) || 0, tags: g('tags').split(',').map((t) => t.trim()).filter(Boolean) });
     if (!old && (g('address') || g('lat'))) {
       upsert('properties', { id: uid('p'), client_id: cid, fee: toNum(g('fee')) ?? null, address: g('address') || 'Sin dirección', municipality: g('municipality'), gate_code: g('gate_code'), access_notes: '', service_days: daysOf(g('service_days')), lat: toNum(g('lat')) ?? DEPOT.lat, lng: toNum(g('lng')) ?? DEPOT.lng });
     }
@@ -630,17 +635,18 @@ function orderView(id) {
   const h = `<div class="card"><b>${esc(clientName(w.client_id))}</b>${muted(esc((find('properties', w.property_id) || {}).address || ''))}${w.description ? `<div class="mt-s">${esc(w.description)}</div>` : ''}<div class="mt-s">${badge(WO_LABEL[w.status], WO_COLOR[w.status])}</div></div>
     <h2>Tareas</h2><div class="card">${w.checklist.map((c) => `<div class="chk"><span class="t ${c.done ? 'done' : ''}">${esc(c.label)}</span><label class="sw"><input type="checkbox" data-chk="order" data-owner="${w.id}" data-id="${c.id}"${c.done ? ' checked' : ''}><i></i></label></div>`).join('')}</div>
     <h2>Evidencia fotográfica</h2>${photoStrip('WORK_ORDER', w.id)}
-    <h2>Precio y nota para el cliente</h2>${fld('Precio ($)', input('wo_price', w.price, 'inputmode="decimal"'))}${fld('Comentario para el cliente', `<textarea id="wo_note" placeholder="Qué se hizo, recomendaciones…">${esc(w.client_note)}</textarea>`)}${btn('Guardar precio y nota', 'saveOrderNote', { id: w.id }, 'ghost')}`;
+    <h2>Precio y nota para el cliente</h2>${fld('Precio ($)', input('wo_price', w.price, 'inputmode="decimal"'))}${muted('Por pie cuadrado: llena precio por pie² y pies; al guardar se calcula el precio.')}${fld('Precio por pie² ($)', input('wo_rate', w.rate || '', 'inputmode="decimal"'))}${fld('Pies cuadrados', input('wo_qty', w.qty || '', 'inputmode="decimal"'))}${fld('Comentario para el cliente', `<textarea id="wo_note" placeholder="Qué se hizo, recomendaciones…">${esc(w.client_note)}</textarea>`)}${btn('Guardar precio y nota', 'saveOrderNote', { id: w.id }, 'ghost')}`;
   const footer = w.status === 'OPEN' ? btn('▶ Iniciar orden', 'setOrderStatus', { id: w.id, v: 'IN_PROGRESS' }) : w.status === 'IN_PROGRESS' ? btn('✓ Completar orden', 'setOrderStatus', { id: w.id, v: 'DONE' }, 'ok') : w.status === 'DONE' ? muted('Completada: se cobrará en la próxima factura del cliente.') : '';
   return { title: w.type, body: h, footer };
 }
+const sqftPrice = (rate, qty) => (rate > 0 && qty > 0 ? r2(rate * qty) : null);
 function newOrderSheet() {
   const cl = activeClients();
   const props = T('properties').filter((p) => p.client_id === (cl[0] || {}).id);
   openSheet('Nueva orden de trabajo', `${fld('Cliente', `<select id="o_client">${optList(cl.map((c) => [c.id, c.name]))}</select>`)}
     ${fld('Propiedad', `<select id="o_prop">${optList(props.map((p) => [p.id, p.address]))}</select>`)}
-    ${fld('Tipo de orden', `<select id="o_type">${optList(Object.keys(WORK_ORDER_TEMPLATES).map((t) => [t, t]), 'Reparación de Equipos')}</select>`)}
-    ${fld('Descripción', '<textarea id="o_desc"></textarea>')}${fld('Precio ($)', input('o_price', '', 'inputmode="decimal"'))}${btn('Crear orden', 'createOrder')}`);
+    ${fld('Tipo de orden', `<select id="o_type">${optList([...Object.keys(WORK_ORDER_TEMPLATES), ...S.settings.jobTypes.filter((t) => !WORK_ORDER_TEMPLATES[t])].map((t) => [t, t]), 'Reparación de Equipos')}</select>`)}${fld('¿Otro tipo? Escríbelo aquí (se guarda para la próxima vez)', '<input id="o_newtype" placeholder="Ej.: Jardinería, Impermeabilización…">')}
+    ${fld('Descripción', '<textarea id="o_desc"></textarea>')}${fld('Precio ($) — o calcúlalo abajo', input('o_price', '', 'inputmode="decimal"'))}${muted('¿Se cobra por pie cuadrado? Llena estos dos y el precio se calcula solo.')}${fld('Precio por pie² ($)', input('o_rate', '', 'inputmode="decimal" placeholder="0.25"'))}${fld('Pies cuadrados', input('o_sqft', '', 'inputmode="decimal"'))}${btn('Crear orden', 'createOrder')}`);
 }
 
 /* =====================================================================
@@ -756,7 +762,7 @@ const splitProps = (c) => (c.bill_split === 'PROP' ? T('properties').filter((p) 
 function pendingFor(c) {
   const period = todayISO().slice(0, 7), sp = splitProps(c);
   const one = (prop) => {
-    if (c.fee_type !== 'PER_SERVICE' && T('invoices').some((i) => i.client_id === c.id && i.period === period && (!prop || i.property_id === prop.id))) return { n: 0, amt: 0, has: false };
+    if (c.fee_type !== 'PER_SERVICE' && c.fee_type !== 'JOBS' && T('invoices').some((i) => i.client_id === c.id && i.period === period && (!prop || i.property_id === prop.id))) return { n: 0, amt: 0, has: false };
     const { invoice, stopIds } = buildInvoice(c, S.db, period, todayISO(), prop);
     return { n: stopIds.length, amt: r2(invoice.lines.filter((l) => l.kind !== 'PREV' && l.kind !== 'CREDIT').reduce((s, l) => s + (+l.amt || +l.amount || 0), 0)), has: invoice.newCount > 0 };
   };
@@ -778,7 +784,7 @@ function photosCard(c) {
 }
 function pendingCard(c) {
   const p = pendingFor(c), per = c.fee_type === 'PER_SERVICE';
-  return `<h2>🧾 Por facturar</h2><div class="card">${p.has ? `<div><b>${per ? p.n + ' servicio(s) realizado(s)' : 'Cuota del mes'}</b> sin facturar · <b>${money(p.amt)}</b>${p.parts ? ` · ${p.parts} factura(s) por propiedad` : ''}</div>${muted('Se van acumulando. Cuando quieras cobrar (hoy, cada 2 semanas o a fin de mes) genera la factura y envíala por WhatsApp.')}<div class="mt-s">${btn('🧾 Generar factura ahora', 'genInv', { id: c.id })}</div>` : muted('No hay nada pendiente de facturar.')}</div>`;
+  return `<h2>🧾 Por facturar</h2><div class="card">${p.has ? `<div><b>${per ? p.n + ' servicio(s) realizado(s)' : c.fee_type === 'JOBS' ? 'Trabajos completados' : 'Cuota del mes'}</b> sin facturar · <b>${money(p.amt)}</b>${p.parts ? ` · ${p.parts} factura(s) por propiedad` : ''}</div>${muted('Se van acumulando. Cuando quieras cobrar (hoy, cada 2 semanas o a fin de mes) genera la factura y envíala por WhatsApp.')}<div class="mt-s">${btn('🧾 Generar factura ahora', 'genInv', { id: c.id })}</div>` : muted('No hay nada pendiente de facturar.')}</div>`;
 }
 /** Crea (como borrador) la factura de cuota mensual el último día de servicio del mes (o al abrir la app después). */
 function autoInvoices() {
@@ -842,7 +848,7 @@ function createInvoiceFor(c) {
 }
 function createInvoiceOne(c, prop) {
   const period = todayISO().slice(0, 7);
-  if (c.fee_type !== 'PER_SERVICE' && T('invoices').some((i) => i.client_id === c.id && i.period === period && (!prop || i.property_id === prop.id))) return false;
+  if (c.fee_type !== 'PER_SERVICE' && c.fee_type !== 'JOBS' && T('invoices').some((i) => i.client_id === c.id && i.period === period && (!prop || i.property_id === prop.id))) return false;
   const { invoice, itemIds, orderIds, stopIds, carryIds } = buildInvoice(c, S.db, period, todayISO(), prop);
   if (!invoice.newCount) return false;
   delete invoice.newCount;
@@ -1782,14 +1788,15 @@ const A = {
   setOrderFilter: (d) => { UI.orderFilter = d.v; render(); },
   openOrder: (d) => go('order', d.id), newOrder: newOrderSheet,
   createOrder: () => {
-    const g = (id) => $('#' + id).value, cid = g('o_client'), pid = g('o_prop'), type = g('o_type');
+    const g = (id) => $('#' + id).value, cid = g('o_client'), pid = g('o_prop'), custom = g('o_newtype').trim(), type = custom || g('o_type');
     if (!cid || !pid) return toast('Elige cliente y propiedad');
     const id = uid('wo');
-    upsert('workOrders', { id, client_id: cid, property_id: pid, type, status: 'OPEN', description: g('o_desc').trim(), price: toNum(g('o_price')) || 0, checklist: mkChecklist(id, WORK_ORDER_TEMPLATES[type]), client_note: '', created_at: new Date().toISOString() });
+    if (custom && !WORK_ORDER_TEMPLATES[custom] && !S.settings.jobTypes.includes(custom)) S.settings.jobTypes.push(custom);
+    upsert('workOrders', { id, client_id: cid, property_id: pid, type, status: 'OPEN', description: g('o_desc').trim(), price: sqftPrice(toNum(g('o_rate')), toNum(g('o_sqft'))) ?? (toNum(g('o_price')) || 0), rate: toNum(g('o_rate')) || 0, qty: toNum(g('o_sqft')) || 0, checklist: mkChecklist(id, WORK_ORDER_TEMPLATES[type] || WORK_ORDER_TEMPLATES['Otro servicio']), client_note: '', created_at: new Date().toISOString() });
     closeSheet();
   },
   setOrderStatus: (d) => upsert('workOrders', { ...find('workOrders', d.id), status: d.v }),
-  saveOrderNote: (d) => { upsert('workOrders', { ...find('workOrders', d.id), price: toNum($('#wo_price').value) || 0, client_note: $('#wo_note').value }); toast('Guardado'); },
+  saveOrderNote: (d) => { const rate = toNum($('#wo_rate').value) || 0, qty = toNum($('#wo_qty').value) || 0, pr = sqftPrice(rate, qty); upsert('workOrders', { ...find('workOrders', d.id), rate, qty, price: pr ?? (toNum($('#wo_price').value) || 0), client_note: $('#wo_note').value }); toast(pr != null ? `Guardado: ${qty} pies² × ${money(rate)} = ${money(pr)}` : 'Guardado'); render(); },
 
   /* compras */
   shopF: (d) => { UI.shop[d.k] = d.v; render(); },
@@ -1812,7 +1819,7 @@ const A = {
   setInvFilter: (d) => { UI.invFilter = d.v; render(); },
   openInvoice: (d) => go('invoice', d.id),
   bulkInvoices: () => {
-    const period = todayISO().slice(0, 7), targets = activeClients().filter((c) => !T('invoices').some((i) => i.client_id === c.id && i.period === period && !c.bill_split));
+    const period = todayISO().slice(0, 7), targets = activeClients().filter((c) => c.fee_type === 'JOBS' ? pendingFor(c).has : !T('invoices').some((i) => i.client_id === c.id && i.period === period && !c.bill_split));
     if (!targets.length) return alert(`Todos los clientes activos ya tienen factura de ${period}.`);
     if (confirm(`Se crearán ${targets.length} factura(s) de ${period} (cuota o visitas realizadas + piezas instaladas + órdenes completadas).`)) targets.forEach(createInvoiceFor);
   },
@@ -1959,14 +1966,16 @@ async function onChange(e) {
     try { S.settings.logo = await processLogo(f); persist(); render(); toast('Logo guardado'); } catch (err) { alert('No se pudo leer la imagen: ' + err.message); }
   } else if (t.dataset.sim) { UI.simOffline = t.checked; render(); maybeSync(); }
   else if (t.dataset.photo && t.files && t.files[0]) {
-    const file = t.files[0], kind = t.dataset.photo, owner = t.dataset.owner, oid = t.dataset.id;
+    const files = [...t.files], kind = t.dataset.photo, owner = t.dataset.owner, oid = t.dataset.id;
     t.value = '';
-    toast('Procesando foto…');
+    toast(files.length > 1 ? `Procesando ${files.length} fotos…` : 'Procesando foto…');
     try {
       let c = await getCoords(4000);
       if (!c && owner === 'STOP') { const s = find('stops', oid); if (s && s.check_in_lat != null) c = { lat: s.check_in_lat, lng: s.check_in_lng }; }
-      const img = await processPhoto(file, kind, c);
-      upsert('photos', { id: uid('ph'), owner_type: owner, owner_id: oid, kind, uri: img.uri, w: img.w, h: img.h, taken_at: new Date().toISOString(), lat: c ? c.lat : null, lng: c ? c.lng : null });
+      for (const file of files) {
+        const img = await processPhoto(file, kind, c);
+        upsert('photos', { id: uid('ph'), owner_type: owner, owner_id: oid, kind, uri: img.uri, w: img.w, h: img.h, taken_at: new Date().toISOString(), lat: c ? c.lat : null, lng: c ? c.lng : null });
+      }
     } catch (err) { alert('No se pudo procesar la foto: ' + err.message); }
   } else if (t.id === 'q_client') { UI.qd.client_id = t.value;
   } else if (t.id === 'o_client') {
