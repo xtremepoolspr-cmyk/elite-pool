@@ -98,6 +98,7 @@ jobs:
                 var r = await O.recognize({ base64: b64 });
                 return (r && r.lines) || [];
               },
+              async info() { if (!P.App) throw new Error('sin App'); return P.App.getInfo(); },
               async saveFile(name, text) {
                 if (!P.Filesystem) return '';
                 var dirs = ['DOCUMENTS', 'EXTERNAL', 'DATA'];
@@ -110,12 +111,19 @@ jobs:
                 return '';
               }
             };
+            if (P.App && P.App.addListener) {
+              P.App.addListener('backButton', function () {
+                var handled = false;
+                try { handled = !!(window.EP_BACK && window.EP_BACK()); } catch (e) { handled = false; }
+                if (!handled) { if (P.App.minimizeApp) P.App.minimizeApp(); else if (P.App.exitApp) P.App.exitApp(); }
+              });
+            }
           })();
           SHIM_EOF
           sed -i 's#<script src="js/lib.js"></script>#<script src="js/lib.js"></script>\n  <script src="apk-shim.js"></script>#' www/index.html
           test "$(grep -c 'apk-shim.js' www/index.html)" = "1" || { echo "No pude enlazar el puente APK en index.html"; exit 1; }
           echo '{"name":"elite-pool-apk","version":"1.0.0","private":true}' > package.json
-          npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6 @capacitor/share@6 @capacitor/app-launcher@6 @capacitor/local-notifications@6
+          npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6 @capacitor/share@6 @capacitor/app-launcher@6 @capacitor/local-notifications@6 @capacitor/app@6
           echo '{"appId":"com.elitepoolservice.pr","appName":"Elite Pool PR","webDir":"www","server":{"androidScheme":"https"}}' > capacitor.config.json
           npx cap add android
           npx cap sync android
@@ -238,8 +246,11 @@ jobs:
             ./gradlew assembleDebug --no-daemon
           }
 
+          cp app/build/outputs/apk/debug/app-debug.apk "../Elite-Pool-build${GITHUB_RUN_NUMBER}.apk"
+          AS=$(ls ${ANDROID_HOME}/build-tools/*/apksigner 2>/dev/null | tail -n 1)
+          [ -n "$AS" ] && "$AS" verify --print-certs "../Elite-Pool-build${GITHUB_RUN_NUMBER}.apk" | head -n 3 || true
       - uses: actions/upload-artifact@v4
         with:
-          name: Elite-Pool-APK
-          path: build/android/app/build/outputs/apk/debug/app-debug.apk
+          name: Elite-Pool-APK-build${{ github.run_number }}
+          path: build/Elite-Pool-build*.apk
           retention-days: 30
