@@ -1,7 +1,7 @@
 /* Elite Pool Service PR — PWA (sin dependencias). Estado local en IndexedDB, funciona offline. */
 'use strict';
 
-const APP_VERSION = 'v50 · Ajustes, reportes y recibos';
+const APP_VERSION = 'v52 · Factura por propiedad';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -530,7 +530,7 @@ function clientView(id) {
 /* formularios genéricos (hoja inferior) */
 const CLIENT_F = [
   { k: 'name', l: 'Nombre', req: 1 }, { k: 'phone', l: 'Teléfono (WhatsApp)', t: 'tel', ph: '787-555-0100' }, { k: 'email', l: 'Email', t: 'email' },
-  { k: 'fee_type', l: 'Tipo de cobro', t: 'choice', o: [['MONTHLY', 'Mensual'], ['PER_SERVICE', 'Por servicio']] }, { k: 'monthly_fee', l: 'Monto ($): por mes o por cada visita', t: 'number' }, { k: 'billing', l: 'Si cobras por servicio: cuándo facturar', t: 'choice', o: [['EOM', 'Acumulado (a fin de mes)'], ['EACH', 'Cada servicio, el mismo día']] }, { k: 'tags', l: 'Etiquetas (separadas por coma)', ph: 'Caguas, Residencial' },
+  { k: 'fee_type', l: 'Tipo de cobro', t: 'choice', o: [['MONTHLY', 'Mensual'], ['PER_SERVICE', 'Por servicio']] }, { k: 'monthly_fee', l: 'Monto ($): por mes o por cada visita', t: 'number' }, { k: 'bill_split', l: 'Si tiene varias propiedades: facturar', t: 'choice', o: [['ALL', 'Todo en una factura'], ['PROP', 'Una factura por propiedad']] }, { k: 'billing', l: 'Si cobras por servicio: cuándo facturar', t: 'choice', o: [['EOM', 'Acumulado (a fin de mes)'], ['EACH', 'Cada servicio, el mismo día']] }, { k: 'tags', l: 'Etiquetas (separadas por coma)', ph: 'Caguas, Residencial' },
   { k: 'channel', l: 'Canal de envío predeterminado', t: 'choice', o: CHANNELS }, { k: 'format', l: 'Formato de envío predeterminado', t: 'choice', o: FORMATS }, { k: 'notes', l: 'Notas', t: 'area' },
 ];
 const PROP_F = [
@@ -556,7 +556,7 @@ function formFieldHtml(f, val) {
 function openForm(kind, id, parent) {
   const defs = { client: [CLIENT_F, 'cliente'], prop: [PROP_F, 'propiedad'], wb: [WB_F, 'cuerpo de agua'], equip: [EQ_F, 'equipo'] }[kind];
   let v = {};
-  if (kind === 'client') { const c = id && find('clients', id); v = c ? { name: c.name, phone: c.phone, email: c.email, fee_type: c.fee_type || 'MONTHLY', monthly_fee: c.monthly_fee, tags: c.tags.join(', '), channel: c.dispatch_channel_pref, format: c.dispatch_format_pref, notes: c.notes } : { channel: 'WHATSAPP', format: 'TEXT', fee_type: 'MONTHLY', monthly_fee: 0 }; }
+  if (kind === 'client') { const c = id && find('clients', id); v = c ? { name: c.name, phone: c.phone, email: c.email, fee_type: c.fee_type || 'MONTHLY', bill_split: c.bill_split === 'PROP' ? 'PROP' : 'ALL', monthly_fee: c.monthly_fee, tags: c.tags.join(', '), channel: c.dispatch_channel_pref, format: c.dispatch_format_pref, notes: c.notes } : { channel: 'WHATSAPP', format: 'TEXT', fee_type: 'MONTHLY', monthly_fee: 0 }; }
   if (kind === 'prop') { const p = id && find('properties', id); v = p ? { ...p } : {}; }
   if (kind === 'wb') { const w = id && find('waterBodies', id); v = w ? { ...w } : { type: 'Pool' }; }
   if (kind === 'equip') { const e = id && find('equipment', id); v = e ? { ...e } : { status: 'OK' }; }
@@ -573,7 +573,7 @@ function submitForm() {
   if (F.kind === 'client') {
     const old = F.id && find('clients', F.id);
     const cid = old ? old.id : uid('c');
-    upsert('clients', { ...(old || {}), id: cid, name: g('name'), phone: g('phone'), email: g('email'), dispatch_channel_pref: g('channel') || 'WHATSAPP', dispatch_format_pref: g('format') || 'TEXT', status: old ? old.status : 'ACTIVE', notes: g('notes'), fee_type: g('fee_type') === 'PER_SERVICE' ? 'PER_SERVICE' : 'MONTHLY', monthly_fee: toNum(g('monthly_fee')) || 0, tags: g('tags').split(',').map((t) => t.trim()).filter(Boolean) });
+    upsert('clients', { ...(old || {}), id: cid, name: g('name'), phone: g('phone'), email: g('email'), dispatch_channel_pref: g('channel') || 'WHATSAPP', dispatch_format_pref: g('format') || 'TEXT', status: old ? old.status : 'ACTIVE', notes: g('notes'), fee_type: g('fee_type') === 'PER_SERVICE' ? 'PER_SERVICE' : 'MONTHLY', bill_split: g('bill_split') === 'PROP' ? 'PROP' : 'ALL', monthly_fee: toNum(g('monthly_fee')) || 0, tags: g('tags').split(',').map((t) => t.trim()).filter(Boolean) });
     if (!old && (g('address') || g('lat'))) {
       upsert('properties', { id: uid('p'), client_id: cid, fee: toNum(g('fee')) ?? null, address: g('address') || 'Sin dirección', municipality: g('municipality'), gate_code: g('gate_code'), access_notes: '', service_days: daysOf(g('service_days')), lat: toNum(g('lat')) ?? DEPOT.lat, lng: toNum(g('lng')) ?? DEPOT.lng });
     }
@@ -751,11 +751,18 @@ function lastServiceDate(c, period) {
   return null;
 }
 /** Lo que el cliente tiene acumulado sin facturar (visitas hechas, piezas, órdenes). */
+/** Propiedades por las que se factura por separado (null = una sola factura con todo). */
+const splitProps = (c) => (c.bill_split === 'PROP' ? T('properties').filter((p) => p.client_id === c.id) : []);
 function pendingFor(c) {
-  const period = todayISO().slice(0, 7);
-  if (c.fee_type !== 'PER_SERVICE' && T('invoices').some((i) => i.client_id === c.id && i.period === period)) return { n: 0, amt: 0 };
-  const { invoice, stopIds } = buildInvoice(c, S.db, period, todayISO());
-  return { n: stopIds.length, amt: r2(invoice.lines.filter((l) => l.kind !== 'PREV' && l.kind !== 'CREDIT').reduce((s, l) => s + (+l.amount || 0), 0)), has: invoice.newCount > 0 };
+  const period = todayISO().slice(0, 7), sp = splitProps(c);
+  const one = (prop) => {
+    if (c.fee_type !== 'PER_SERVICE' && T('invoices').some((i) => i.client_id === c.id && i.period === period && (!prop || i.property_id === prop.id))) return { n: 0, amt: 0, has: false };
+    const { invoice, stopIds } = buildInvoice(c, S.db, period, todayISO(), prop);
+    return { n: stopIds.length, amt: r2(invoice.lines.filter((l) => l.kind !== 'PREV' && l.kind !== 'CREDIT').reduce((s, l) => s + (+l.amt || +l.amount || 0), 0)), has: invoice.newCount > 0 };
+  };
+  if (!sp.length) return one(null);
+  const rs = sp.map(one);
+  return { n: rs.reduce((a, r) => a + r.n, 0), amt: r2(rs.reduce((a, r) => a + r.amt, 0)), has: rs.some((r) => r.has), parts: rs.filter((r) => r.has).length };
 }
 function clientPhotos(c) {
   const pids = new Set(T('properties').filter((p) => p.client_id === c.id).map((p) => p.id)), sm = new Map(T('stops').filter((s) => pids.has(s.property_id)).map((s) => [s.id, s]));
@@ -771,7 +778,7 @@ function photosCard(c) {
 }
 function pendingCard(c) {
   const p = pendingFor(c), per = c.fee_type === 'PER_SERVICE';
-  return `<h2>🧾 Por facturar</h2><div class="card">${p.has ? `<div><b>${per ? p.n + ' servicio(s) realizado(s)' : 'Cuota del mes'}</b> sin facturar · <b>${money(p.amt)}</b></div>${muted('Se van acumulando. Cuando quieras cobrar (hoy, cada 2 semanas o a fin de mes) genera la factura y envíala por WhatsApp.')}<div class="mt-s">${btn('🧾 Generar factura ahora', 'genInv', { id: c.id })}</div>` : muted('No hay nada pendiente de facturar.')}</div>`;
+  return `<h2>🧾 Por facturar</h2><div class="card">${p.has ? `<div><b>${per ? p.n + ' servicio(s) realizado(s)' : 'Cuota del mes'}</b> sin facturar · <b>${money(p.amt)}</b>${p.parts ? ` · ${p.parts} factura(s) por propiedad` : ''}</div>${muted('Se van acumulando. Cuando quieras cobrar (hoy, cada 2 semanas o a fin de mes) genera la factura y envíala por WhatsApp.')}<div class="mt-s">${btn('🧾 Generar factura ahora', 'genInv', { id: c.id })}</div>` : muted('No hay nada pendiente de facturar.')}</div>`;
 }
 /** Crea (como borrador) la factura de cuota mensual el último día de servicio del mes (o al abrir la app después). */
 function autoInvoices() {
@@ -830,13 +837,19 @@ function invoiceView(id) {
   return { title: `Factura ${invNumber(inv, S.db)}`, body: h, footer };
 }
 function createInvoiceFor(c) {
+  const sp = splitProps(c);
+  return (sp.length ? sp : [null]).map((p) => createInvoiceOne(c, p)).some(Boolean);
+}
+function createInvoiceOne(c, prop) {
   const period = todayISO().slice(0, 7);
-  if (c.fee_type !== 'PER_SERVICE' && T('invoices').some((i) => i.client_id === c.id && i.period === period)) return false;
-  const { invoice, itemIds, orderIds, stopIds, carryIds } = buildInvoice(c, S.db, period, todayISO());
+  if (c.fee_type !== 'PER_SERVICE' && T('invoices').some((i) => i.client_id === c.id && i.period === period && (!prop || i.property_id === prop.id))) return false;
+  const { invoice, itemIds, orderIds, stopIds, carryIds } = buildInvoice(c, S.db, period, todayISO(), prop);
   if (!invoice.newCount) return false;
   delete invoice.newCount;
+  if (!prop) delete invoice.property_id;
   const ns = parseInt(S.settings.invoice.nextNo, 10);
   if (ns > 0) { invoice.number = (S.settings.invoice.numPrefix || '') + ns; S.settings.invoice.nextNo = String(ns + 1); }
+  else invoice.number = invoice.number.replace(/\d{3}$/, String(T('invoices').filter((i) => i.period === period).length + 1).padStart(3, '0'));
   invoice.terms = c.terms || S.settings.invoice.termsCode || 'NET15';
   invoice.due_date = dueFor(invoice.terms, invoice.issue_date);
   upsert('invoices', invoice);
@@ -1003,7 +1016,7 @@ function msgTab() {
     ${muted('Es una protección sencilla contra curiosos: no cifra los datos. Mantén también el bloqueo de pantalla del teléfono.', 'mt-s')}</div>
     <h2>Sistema y sincronización</h2><div class="card"><b style="color:${online() ? COL.ok : COL.warn}">${online() ? '● En línea' : '● Modo offline'}</b>${muted(`${S.queue.length} cambio(s) pendientes · Última sincronización: ${S.lastSync ? fmtDateTime(S.lastSync) : 'nunca'}`)}
     <div class="row between mt"><span>Simular modo sin conexión (prueba)</span><label class="sw"><input type="checkbox" data-sim="1"${UI.simOffline ? ' checked' : ''}><i></i></label></div>
-    <div class="mt"></div>${btn(UI.syncing ? 'Sincronizando…' : 'Sincronizar ahora', 'syncNow', {}, 'ghost')}${muted('Versión de la app: '+APP_VERSION,'mt-s')}${UI.installEvt ? '<div class="mt-s"></div>' + btn('📲 Instalar app en este teléfono', 'install', {}, 'dark') : ''}</div>`;
+    <div class="mt"></div>${btn(UI.syncing ? 'Sincronizando…' : 'Sincronizar ahora', 'syncNow', {}, 'ghost')}${muted('Versión de la app: ' + APP_VERSION + (UI.apk ? ' · APK ' + UI.apk : ''), 'mt-s')}${UI.installEvt ? '<div class="mt-s"></div>' + btn('📲 Instalar app en este teléfono', 'install', {}, 'dark') : ''}</div>`;
   const SET_TABS = [['negocio', '🏢', 'Negocio'], ['facturas', '🧾', 'Facturas'], ['cotiz', '📝', 'Cotizaciones'], ['informe', '📄', 'Informes'], ['quimicos', '🧪', 'Químicos'], ['mensajes', '💬', 'Mensajes'], ['avisos', '🔔', 'Avisos'], ['respaldo', '💾', 'Respaldo'], ['sistema', '⚙️', 'Sistema']];
   const groups = pdfGroups();
   h.split(/(?=<h2)/).forEach((part) => {
@@ -1799,12 +1812,12 @@ const A = {
   setInvFilter: (d) => { UI.invFilter = d.v; render(); },
   openInvoice: (d) => go('invoice', d.id),
   bulkInvoices: () => {
-    const period = todayISO().slice(0, 7), targets = activeClients().filter((c) => !T('invoices').some((i) => i.client_id === c.id && i.period === period));
+    const period = todayISO().slice(0, 7), targets = activeClients().filter((c) => !T('invoices').some((i) => i.client_id === c.id && i.period === period && !c.bill_split));
     if (!targets.length) return alert(`Todos los clientes activos ya tienen factura de ${period}.`);
     if (confirm(`Se crearán ${targets.length} factura(s) de ${period} (cuota o visitas realizadas + piezas instaladas + órdenes completadas).`)) targets.forEach(createInvoiceFor);
   },
   newInvoice: () => openSheet('Factura individual', `${muted('Elige el cliente (periodo ' + todayISO().slice(0, 7) + ')')}<div class="chips mt-s">${activeClients().map((c) => chip(c.name, false, 'invFor', { id: c.id })).join('')}</div>`),
-  genInv: (d) => { const c = find('clients', d.id); if (!createInvoiceFor(c)) return alert('No hay nada pendiente de facturar.'); const inv = T('invoices').filter((i) => i.client_id === c.id).slice(-1)[0]; persist(); inv ? go('invoice', inv.id) : render(); },
+  genInv: (d) => { const c = find('clients', d.id); if (!createInvoiceFor(c)) return alert('No hay nada pendiente de facturar.'); const mine = T('invoices').filter((i) => i.client_id === c.id); const inv = mine.slice(-1)[0]; persist(); (inv && !c.bill_split) ? go('invoice', inv.id) : (toast('Se crearon las facturas por propiedad. Revísalas en Facturas.'), render()); },
   invFor: (d) => { closeSheet(); if (!createInvoiceFor(find('clients', d.id))) alert('Ese cliente ya tiene factura de este periodo o no tiene nada que facturar.'); },
   setPayment: (d) => upsert('invoices', { ...find('invoices', d.id), payment_method: d.v }),
   sendReceipt: (d) => { const p = find('payments', d.id), c = p && find('clients', p.client_id); if (c) openDispatch(c.id, 'RECEIPT', buildReceiptDoc(c, p, S.settings, S.db)); },
@@ -1957,8 +1970,18 @@ async function onChange(e) {
   }
 }
 
+/** Un paso hacia atrás dentro de la app: hoja → detalle → pestaña → Rutas. Devuelve false si ya estás en Rutas. */
+function handleBack() {
+  if (UI.locked) return true;
+  if (sheetOpen()) { closeSheet(); return true; }
+  if (UI.view) { UI.view = null; render(); return true; }
+  if (UI.tab !== 'routes') { UI.tab = 'routes'; render(); return true; }
+  return false;
+}
+window.EP_BACK = handleBack;
 /* botón «atrás» de Android: cierra hoja / detalle en vez de salir de la app */
 function setupBack() {
+  if (window.EP_NATIVE) return; // en el APK lo maneja el botón nativo (ver apk-shim.js)
   history.replaceState({ root: 1 }, '');
   history.pushState({ app: 1 }, '');
   window.addEventListener('popstate', () => {
@@ -1978,6 +2001,7 @@ async function boot() {
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); UI.installEvt = e; render(); });
   window.addEventListener('appinstalled', () => { UI.installEvt = null; render(); });
   setupBack(); setupAutoLock();
+  if (window.EP_NATIVE && window.EP_NATIVE.info) window.EP_NATIVE.info().then((i) => { UI.apk = `${i.version} (build ${i.build})`; }).catch(() => {});
   try {
     const saved = await idbGetStrict('state');
     if (saved && saved.db) { S.db = saved.db; S.queue = saved.queue || []; S.lastSync = saved.lastSync || null; S.settings = mergeSettings(saved.settings); S.demoPurged = !!saved.demoPurged; S.lastBackup = saved.lastBackup || null; S.lock = saved.lock || null; if (S.lock) { UI.locked = true; UI.pin = ''; } migrateDb(S.db); }

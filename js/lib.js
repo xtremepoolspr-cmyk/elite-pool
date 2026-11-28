@@ -230,13 +230,15 @@ const invBalance = (inv, db) => (inv.status === 'PAID' || inv.carried_to ? 0 : M
 /** Saldo a favor del cliente: pagos adelantados menos lo ya aplicado en facturas. */
 const clientCredit = (db, cid) => Math.max(0, r2((db.payments || []).filter((p) => p.client_id === cid && !p.invoice_id).reduce((s, p) => s + p.amount, 0) - db.invoices.filter((i) => i.client_id === cid).reduce((s, i) => s + (+i.credit_applied || 0), 0)));
 const clientOwed = (db, cid) => r2(db.invoices.filter((i) => i.client_id === cid).reduce((s, i) => s + invBalance(i, db), 0));
-function buildInvoice(client, db, period, today) {
+function buildInvoice(client, db, period, today, onlyProp) {
   const lines = []; let stopIds = [];
+  const allProps = db.properties.filter((p) => p.client_id === client.id), scope = onlyProp ? allProps.filter((p) => p.id === onlyProp.id) : allProps;
+  const inScope = (pid) => scope.some((p) => p.id === pid);
   if (client.fee_type === 'PER_SERVICE') {
     // cobro por visita: cuenta las paradas completadas que aún no se han facturado (hasta el fin del periodo)
     const dateOf = (s) => (db.routes.find((r) => r.id === s.route_id) || {}).date || '';
-    const visits = db.stops.filter((s) => s.status === 'DONE' && !s.invoice_id && db.properties.some((p) => p.id === s.property_id && p.client_id === client.id) && dateOf(s) && dateOf(s) <= `${period}-31`).sort((a, b) => dateOf(a).localeCompare(dateOf(b)));
-    const myProps = db.properties.filter((p) => p.client_id === client.id), multi = myProps.length > 1;
+    const visits = db.stops.filter((s) => s.status === 'DONE' && !s.invoice_id && inScope(s.property_id) && dateOf(s) && dateOf(s) <= `${period}-31`).sort((a, b) => dateOf(a).localeCompare(dateOf(b)));
+    const myProps = scope, multi = allProps.length > 1;
     myProps.forEach((p) => {
       const vs = visits.filter((s) => s.property_id === p.id), fee = propFee(p, client);
       if (!vs.length || !(fee > 0)) return;
@@ -245,29 +247,31 @@ function buildInvoice(client, db, period, today) {
       lines.push({ description: `Mantenimiento de piscina${multi ? ' — ' + p.address : ''} — ${vs.length} visita${vs.length > 1 ? 's' : ''} × ${money(fee)} (${days})`, amount: Math.round(vs.length * fee * 100) / 100, kind: 'VISIT' });
     });
   } else {
-    const myProps = db.properties.filter((p) => p.client_id === client.id);
-    if (myProps.some((p) => p.fee != null && p.fee !== '')) {
+    const myProps = scope;
+    if (onlyProp || myProps.some((p) => p.fee != null && p.fee !== '')) {
       myProps.forEach((p) => { const fee = propFee(p, client); if (fee > 0) lines.push({ description: `Cuota mensual de mantenimiento — ${p.address}`, amount: fee, kind: 'FEE' }); });
     } else if (client.monthly_fee > 0) lines.push({ description: 'Cuota mensual de mantenimiento de piscina', amount: client.monthly_fee, kind: 'FEE' });
   }
-  const items = db.shoppingItems.filter((i) => i.client_id === client.id && i.status === 'INSTALLED');
+  const stopProp = (id) => { const st = db.stops.find((x) => x.id === id); return st ? st.property_id : null; };
+  const firstId = allProps[0] && allProps[0].id;
+  const items = db.shoppingItems.filter((i) => i.client_id === client.id && i.status === 'INSTALLED' && (!onlyProp || (stopProp(i.stop_id) || firstId) === onlyProp.id));
   items.forEach((i) => lines.push({ description: i.item_name, amount: i.price, kind: 'PART', ref_id: i.id }));
-  const orders = db.workOrders.filter((w) => w.client_id === client.id && w.status === 'DONE');
+  const orders = db.workOrders.filter((w) => w.client_id === client.id && w.status === 'DONE' && (!onlyProp || (w.property_id || firstId) === onlyProp.id));
   orders.forEach((w) => lines.push({ description: `${w.type}${w.description ? ' — ' + w.description : ''}`, amount: w.price, kind: 'WORK_ORDER', ref_id: w.id }));
   const newCount = lines.length;
   // saldo anterior: facturas anteriores con balance pendiente se suman a esta
   const carryIds = [];
-  db.invoices.filter((i) => i.client_id === client.id && invBalance(i, db) > 0.005).sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')).forEach((i) => {
+  db.invoices.filter((i) => i.client_id === client.id && invBalance(i, db) > 0.005 && (!onlyProp || i.property_id === onlyProp.id) && (onlyProp || !i.property_id || !client.bill_split)).sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')).forEach((i) => {
     carryIds.push(i.id);
     const paid = invPaid(i, db);
     lines.push({ description: `Saldo anterior — Factura ${invNumber(i, db)} (${i.period})${paid > 0 ? ` · total ${money(i.total_amount)}, abonado ${money(paid)}` : ''}`, amount: invBalance(i, db), kind: 'PREV', ref_id: i.id });
   });
   // saldo a favor (pago adelantado)
-  const gross = r2(lines.reduce((s, l) => s + l.amount, 0)), credit = Math.min(clientCredit(db, client.id), gross);
-  if (newCount && credit > 0.005) lines.push({ description: 'Pago adelantado aplicado', amount: -credit, kind: 'CREDIT' });
+  const gross = r2(lines.reduce((s, l) => s + l.amount, 0)), credit = onlyProp ? 0 : Math.min(clientCredit(db, client.id), gross);
+  if (!onlyProp && newCount && credit > 0.005) lines.push({ description: 'Pago adelantado aplicado', amount: -credit, kind: 'CREDIT' });
   const invoice = {
     credit_applied: newCount && credit > 0.005 ? credit : 0,
-    id: uid('inv'), number: `EPS-${period.replace('-', '')}-${String(db.invoices.filter((i) => i.period === period).length + 1).padStart(3, '0')}`, client_id: client.id, period, lines,
+    id: uid('inv'), number: `EPS-${period.replace('-', '')}-${String(db.invoices.filter((i) => i.period === period).length + 1).padStart(3, '0')}`, client_id: client.id, property_id: onlyProp ? onlyProp.id : undefined, period, lines,
     total_amount: Math.round(lines.reduce((s, l) => s + l.amount, 0) * 100) / 100,
     payment_method: 'ATH_MOVIL', status: 'DRAFT', due_date: addDays(today, 15), issue_date: today, terms: 'NET15', created_at: new Date().toISOString(),
   };
@@ -1050,7 +1054,7 @@ const INV_LAYOUTS = [
 function buildInvoiceDoc(client, inv, cfgIn, db) {
   const cfg = cfgIn || mergeSettings(null), o = cfg.invoice, th = docTheme(cfg);
   const today = todayISO(), st = effectiveStatus(inv, today), num = invNumber(inv, db);
-  const prop = db ? db.properties.find((p) => p.client_id === client.id) : null;
+  const prop = db ? (db.properties.find((p) => p.id === inv.property_id) || db.properties.find((p) => p.client_id === client.id)) : null;
   let text = `🧾 *${cfg.biz.name}* — Factura ${o.number ? 'N° ' + num : inv.period}\nCliente: ${client.name}\nVence: ${fmtDate(inv.due_date)}${termsLabel(inv.terms) ? ' (' + termsLabel(inv.terms) + ')' : ''}\n\n`;
   text += inv.lines.map((l) => `• ${l.description}: ${money(l.amount)}`).join('\n');
   text += `\n\n*Total: ${money(inv.total_amount)}*${db && invPaid(inv, db) > 0 && inv.status !== 'PAID' ? `\nAbonos: -${money(invPaid(inv, db))}\n*Balance pendiente: ${money(invBalance(inv, db))}*` : ''}\n${paymentInstructions(inv.payment_method, cfg)}\n\n${o.footerText || ''}`;
