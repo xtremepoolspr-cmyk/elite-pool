@@ -1,7 +1,7 @@
 /* Elite Pool Service PR — PWA (sin dependencias). Estado local en IndexedDB, funciona offline. */
 'use strict';
 
-const APP_VERSION = 'v55 · Tareas personalizadas y grupos';
+const APP_VERSION = 'v58 · Problemas, fosfato, productos, Drive';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -362,12 +362,81 @@ function notifCard() {
     <div class="btns">${btn(n.on ? 'Desactivar aviso' : 'Activar aviso', 'toggleNotify', {}, n.on ? 'ghost' : '')}${btn('Probar ahora', 'testNotify', {}, 'ghost')}</div>
     ${muted('Cada día a esa hora te avisa cuántas piscinas tienes y las direcciones. El aviso se prepara con la ruta de los próximos 14 días cada vez que cambias algo en la app.', 'mt-s')}` : muted('El aviso diario funciona en la app instalada (APK). Aquí en el navegador no está disponible.')}</div>`;
 }
+/* ---------- Google Drive (respaldo en la nube) ----------
+   Usa el inicio de sesión de Google (GIS) con permiso «drive.file»: la app solo ve la carpeta que ella misma crea. */
+const DRV = { token: null, exp: 0, busy: false };
+const driveOn = () => !!(S.settings.drive.clientId || '').trim();
+function loadGis() {
+  return new Promise((res, rej) => {
+    if (window.google && google.accounts && google.accounts.oauth2) return res();
+    const sc = document.createElement('script'); sc.src = 'https://accounts.google.com/gsi/client'; sc.onload = () => res();
+    sc.onerror = () => rej(new Error('No pude cargar el inicio de sesión de Google (¿hay internet?)')); document.head.appendChild(sc);
+  });
+}
+async function driveToken(interactive) {
+  if (DRV.token && Date.now() < DRV.exp - 60000) return DRV.token;
+  await loadGis();
+  return new Promise((res, rej) => {
+    const tc = google.accounts.oauth2.initTokenClient({
+      client_id: S.settings.drive.clientId.trim(), scope: 'https://www.googleapis.com/auth/drive.file',
+      callback: (r) => { if (r.error) return rej(new Error(r.error_description || r.error)); DRV.token = r.access_token; DRV.exp = Date.now() + (+r.expires_in || 3600) * 1000; res(DRV.token); },
+      error_callback: (e) => rej(new Error((e && (e.message || e.type)) || 'Inicio de sesión cancelado')),
+    });
+    tc.requestAccessToken({ prompt: interactive ? (S.settings.drive.last ? '' : 'consent') : 'none' });
+  });
+}
+async function driveApi(tok, url, opt = {}) {
+  const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + tok, ...(opt.headers || {}) } });
+  if (!r.ok) throw new Error('Drive respondió ' + r.status + ': ' + (await r.text()).slice(0, 160));
+  return r.json();
+}
+async function driveFolder(tok) {
+  const D = S.settings.drive;
+  if (D.folderId) { try { const f = await driveApi(tok, `https://www.googleapis.com/drive/v3/files/${D.folderId}?fields=id,trashed`); if (f && !f.trashed) return D.folderId; } catch (e) { /* se crea otra */ } }
+  const q = encodeURIComponent("name='Elite Pool Respaldos' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+  const l = await driveApi(tok, `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)`);
+  let id = l.files && l.files[0] && l.files[0].id;
+  if (!id) id = (await driveApi(tok, 'https://www.googleapis.com/drive/v3/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Elite Pool Respaldos', mimeType: 'application/vnd.google-apps.folder' }) })).id;
+  D.folderId = id; persist(); return id;
+}
+async function driveUpload(interactive) {
+  if (!driveOn() || DRV.busy) return false;
+  DRV.busy = true;
+  try {
+    const tok = await driveToken(interactive), folder = await driveFolder(tok);
+    const name = `respaldo-elite-pool-${todayISO()}.json`, body = await backupBlob().text();
+    const q = encodeURIComponent(`name='${name}' and '${folder}' in parents and trashed=false`);
+    const ex = await driveApi(tok, `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)`);
+    const fid = ex.files && ex.files[0] && ex.files[0].id, bd = 'epb' + Date.now();
+    const meta = fid ? { name } : { name, parents: [folder] };
+    const mp = `--${bd}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${bd}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${bd}--`;
+    await driveApi(tok, fid ? `https://www.googleapis.com/upload/drive/v3/files/${fid}?uploadType=multipart&fields=id` : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', { method: fid ? 'PATCH' : 'POST', headers: { 'Content-Type': `multipart/related; boundary=${bd}` }, body: mp });
+    S.settings.drive.last = new Date().toISOString(); persist(); markBackup();
+    return true;
+  } catch (e) { UI.driveErr = e.message || String(e); return false; } finally { DRV.busy = false; }
+}
+/** Subida sin molestar: solo si hay sesión de Google activa; si no, queda para hacerla a mano. */
+async function driveAuto() {
+  if (!driveOn() || !S.settings.drive.auto || !navigator.onLine) return;
+  const ok = await driveUpload(false);
+  if (ok) toast('☁️ Respaldo subido a Google Drive');
+}
+function driveCard() {
+  const D = S.settings.drive;
+  return `<h2>☁️ Respaldo en Google Drive</h2><div class="card">${muted('Sube tu respaldo completo (clientes, historial y fotos) a una carpeta «Elite Pool Respaldos» en tu Google Drive. La app solo puede ver esa carpeta.')}
+    ${fld('ID de cliente de Google (se crea una sola vez; te guío)', `<input data-setv="drive.clientId" value="${esc(D.clientId)}" placeholder="xxxx.apps.googleusercontent.com" autocapitalize="off">`)}
+    <div class="chk"><span class="t">Subir solo al terminar la ruta y una vez al día</span><label class="sw"><input type="checkbox" data-set="drive.auto"${D.auto ? ' checked' : ''}><i></i></label></div>
+    <div class="mt-s" style="font-weight:700;color:${D.last ? COL.ok : COL.warn}">${D.last ? 'Última subida a Drive: ' + fmtDateTime(D.last) : 'Aún no has subido nada a Drive'}</div>
+    ${UI.driveErr ? `<div class="mt-s" style="color:${COL.bad}">⚠️ ${esc(UI.driveErr)}</div>` : ''}
+    <div class="mt-s"></div>${driveOn() ? btn(D.last ? '☁️ Subir respaldo ahora' : '🔗 Conectar Google Drive y subir', 'driveNow') : muted('Escribe tu ID de cliente para activar el botón.')}</div>`;
+}
 async function autoSaveEnd() {
   try {
     await makeSnap(true);
     const N = window.EP_NATIVE; let where = '';
     if (N && N.saveFile) where = await N.saveFile(`respaldo-elite-pool-${todayISO()}.json`, await backupBlob().text());
     toast(where ? '✅ Ruta terminada: copia guardada en el teléfono' : '✅ Ruta terminada: copia interna guardada');
+    setTimeout(driveAuto, 1500);
   } catch (e) { /* nada */ }
 }
 function routesTab() {
@@ -382,14 +451,14 @@ function routesTab() {
     const sched = scheduledProps(date);
     return { title, sub, right, body: backupBanner() + (isToday ? carryHtml() : '') + weekStrip() + `<div class="card">${sched.length
       ? `<b>${sched.length} propiedad(es) programadas el ${dn}</b>${muted(esc(sched.map((p) => clientName(p.client_id) + ' — ' + p.address).join(' · ')))}<div class="mt"></div>${btn('Crear ruta del ' + dn, 'createRoute', { all: '0' })}`
-      : empty(`No hay servicios programados el ${dn}. Las rutas se arman solas según los días de servicio de cada propiedad (pestaña Clientes).`)}${pausedNote(date)}<div class="mt-s"></div>${btn('Crear ruta con todas las propiedades activas', 'createRoute', { all: '1' }, 'ghost')}</div>` };
+      : empty(`No hay servicios programados el ${dn}. Las rutas se arman solas según los días de servicio de cada propiedad (pestaña Clientes).`)}${pausedNote(date)}<div class="mt-s"></div>${btn('Crear ruta con todas las propiedades activas', 'createRoute', { all: '1' }, 'ghost')}<div class="mt-s"></div>${btn('+ Añadir un cliente a este día (trabajo especial)', 'addToRouteSheet', {}, 'ghost')}</div>` };
   }
   const pending = stops.filter((s) => s.status !== 'DONE').map((s) => find('properties', s.property_id)).filter(Boolean);
   const url = routeUrl(pending);
   const inRoute = new Set(stops.map((s) => s.property_id));
   const missing = scheduledProps(date).filter((p) => !inRoute.has(p.id));
   let h = backupBanner() + (isToday ? carryHtml() : '') + weekStrip() + `<div class="progress"><i style="width:${stops.length ? (done / stops.length) * 100 : 0}%"></i></div>${mapHtml(stops)}`;
-  h += `<div class="btns" style="margin:0 0 12px">${btn('↕ Optimizar ruta', 'optimize', {}, 'sm ghost')}${url ? `<a class="btn sm ghost" href="${esc(url)}" target="_blank" rel="noopener">🗺 Abrir en Mapas</a>` : ''}${btn('📲 Enviarme la ruta', 'sendRouteWa', {}, 'sm ghost')}${stops.some((s) => s.status === 'PENDING') ? btn('↪ Pasar pendientes a otro día', 'moveSheet', { ids: stops.filter((s) => s.status === 'PENDING').map((s) => s.id).join(',') }, 'sm ghost') : ''}</div>`;
+  h += `<div class="btns" style="margin:0 0 12px">${btn('+ Añadir cliente', 'addToRouteSheet', {}, 'sm ghost')}${btn('↕ Optimizar ruta', 'optimize', {}, 'sm ghost')}${url ? `<a class="btn sm ghost" href="${esc(url)}" target="_blank" rel="noopener">🗺 Abrir en Mapas</a>` : ''}${btn('📲 Enviarme la ruta', 'sendRouteWa', {}, 'sm ghost')}${stops.some((s) => s.status === 'PENDING') ? btn('↪ Pasar pendientes a otro día', 'moveSheet', { ids: stops.filter((s) => s.status === 'PENDING').map((s) => s.id).join(',') }, 'sm ghost') : ''}</div>`;
   h += pausedNote(date) ? `<div class="mb">${pausedNote(date)}</div>` : '';
   if (missing.length) h += `<div class="mb">${btn(`+ Añadir ${missing.length} propiedad(es) programadas que faltan`, 'addMissing', {}, 'ghost')}</div>`;
   h += '<div class="cols">' + stops.map((s) => {
@@ -434,6 +503,13 @@ function readingForm(key, gal, vals, ctx, saveAct, saveData, saveLabel, wbId) {
   return `<div class="g2">${fields}</div><div id="sg_${key}" data-gal="${gal}" data-wbp="${wbId || (ctx && ctx.wb) || ''}"${ctx ? ` data-stop="${ctx.stop}" data-wb="${ctx.wb}"` : ''}>${sugHtml(key, gal, vals, ctx, wbId)}</div>${btn(saveLabel, saveAct, saveData)}`;
 }
 
+/** Problemas que se repiten en las últimas visitas completadas de la misma propiedad. */
+function repeatIssues(stop, prop) {
+  const prev = T('stops').filter((x) => x.property_id === prop.id && x.id !== stop.id && x.status === 'DONE').sort((a, b) => (b.completed_at || '').localeCompare(a.completed_at || '')).slice(0, 3);
+  const cur = (stop.issues || []).map((i) => i.type), all = [...prev, ...(stop.status === 'DONE' ? [] : [stop])];
+  const types = new Set(all.flatMap((x) => (x.issues || []).map((i) => i.type)));
+  return [...types].map((type) => ({ type, n: all.filter((x) => (x.issues || []).some((i) => i.type === type)).length, of: all.length })).filter((r) => r.n >= 2 && (cur.includes(r.type) || stop.status !== 'DONE'));
+}
 function stopView(id) {
   const stop = find('stops', id), prop = stop && find('properties', stop.property_id), client = prop && find('clients', prop.client_id);
   if (!stop || !prop || !client) return { title: '—', body: empty('Parada no encontrada.') };
@@ -445,19 +521,27 @@ function stopView(id) {
     ${stop.status === 'PENDING' ? `<div class="card"><div class="btns">${btn('↪ Pasar a otro día', 'moveSheet', { ids: stop.id }, 'ghost')}${btn('Quitar de esta ruta', 'dropStops', { ids: stop.id, back: '1' }, 'sm ghost')}</div></div>` : ''}
     ${prop.photo && prop.photo.uri ? `<div class="card"><b>Foto de referencia</b><img class="refimg mt-s" src="${prop.photo.uri}" alt="Foto de la propiedad" data-act="viewRef" data-id="${prop.id}"></div>` : `<div class="card"><b>Foto de referencia</b>${muted('Aún no hay foto del frente.')}<div class="btns"><label class="btn sm">📷 Tomar foto del frente<input type="file" accept="image/*" capture="environment" hidden data-ref="${prop.id}"></label></div></div>`}
     <div class="card note"><b>Notas de acceso</b><div>🔑 Portón: ${esc(prop.gate_code || 'sin código')}</div><div>${esc(prop.access_notes || 'Sin notas.')}</div>${client.notes ? muted('Cliente: ' + esc(client.notes), 'mt-s') : ''}</div>`;
-  const poolStop = !client.service_name;
+  const poolStop = isPoolClient(client);
+  if (poolStop) { const rep = repeatIssues(stop, prop); if (rep.length) h += `<div class="card" style="border-color:${COL.bad};background:#fef2f2"><b>⚠️ Problema repetido</b>${rep.map((r) => `<div>${esc(r.type)} — ${r.n} de las últimas ${r.of} visitas</div>`).join('')}${muted('Considera una solución de fondo y avisa al cliente.')}</div>`; }
   if (poolStop) h += '<h2>Cuerpos de agua en esta parada</h2><div class="chips">' + wbs.map((w) => chip(`${w.name} · ${w.gallons.toLocaleString('es-PR')} gal`, stop.active_water_body_ids.includes(w.id), locked ? 'noop' : 'toggleWb', { stop: stop.id, wb: w.id })).join('') + '</div>';
   (poolStop ? wbs : []).filter((w) => stop.active_water_body_ids.includes(w.id)).forEach((w) => {
     const r = T('readings').find((x) => x.stop_id === stop.id && x.water_body_id === w.id);
     const key = `${stop.id}_${w.id}`;
     h += `<h2>🧪 ${esc(w.name)}</h2>` + readingForm(key, w.gallons, draftOf(key, r), { stop: stop.id, wb: w.id }, 'saveStopReading', { stop: stop.id, wb: w.id, key }, 'Guardar lecturas');
+    const pv = stop.phos && stop.phos[w.id], pl = phosLevel(pv), plT = { ok: 'Normal', warn: 'Elevado', bad: 'Alto: riesgo de algas' }[pl];
+    h += `<div class="card"><b>🧫 Prueba de fosfato</b>${fld('Fosfatos (ppb) — déjalo vacío si no se hizo la prueba', `<input data-phos="${stop.id}" data-wb="${w.id}" inputmode="decimal" value="${pv != null ? esc(pv) : ''}" placeholder="0–100 normal">`)}${pl ? `<div style="color:${pl === 'ok' ? COL.ok : pl === 'warn' ? COL.warn : COL.bad};font-weight:700">● ${plT}</div>` : ''}${pl && pl !== 'ok' ? `<div class="mt-s">${btn('Proponer removedor de fosfato al cliente', 'propSheet', { stop: stop.id, name: 'Removedor de fosfato' }, 'sm ghost')}</div>` : ''}</div>`;
   });
+  if (poolStop) {
+    const iss = stop.issues || [];
+    h += `<h2>⚠️ Problemas encontrados</h2><div class="card">${iss.length ? iss.map((i) => `<div class="mb"><div class="row between"><b>${esc(i.type)}</b>${btn('Quitar', 'delIssue', { stop: stop.id, id: i.id }, 'sm ghost')}</div>${i.causes && i.causes.length ? muted('Causa: ' + esc(i.causes.join(', '))) : ''}${i.actions && i.actions.length ? muted('Acción: ' + esc(i.actions.join(', '))) : ''}${i.note ? muted(esc(i.note)) : ''}</div>`).join('') : muted('Sin problemas registrados.')}<div class="mt-s">${btn('+ Registrar problema', 'issueSheet', { stop: stop.id }, 'sm ghost')}</div></div>`;
+  }
   h += '<h2>Lista de verificación</h2>' + checklistHtml(stop, 'stop');
   h += '<h2>Fotos Antes / Después</h2>' + photoStrip('STOP', stop.id);
   h += `<h2>Observaciones para el cliente</h2><div class="card"><textarea id="note_${stop.id}" data-note="${stop.id}" style="width:100%;min-height:84px;padding:10px 14px;border:1.5px solid var(--border);border-radius:12px" placeholder="Ej. Se limpió la canasta de la bomba. Se recomienda…">${esc(stop.client_note || '')}</textarea>${muted('Aparece en el informe PDF y en el texto enviado.', 'mt-s')}</div>`;
-  const parts = T('shoppingItems').filter((i) => i.stop_id === stop.id);
+  const allParts = T('shoppingItems').filter((i) => i.stop_id === stop.id), parts = allParts.filter((i) => !i.approval), props = allParts.filter((i) => i.approval);
   h += `<h2>Piezas requeridas</h2><div class="card">${parts.map((p) => `<div>• ${esc(p.item_name)} ${muted('(' + SHOP_LABEL[p.status] + ')')}</div>`).join('')}
     <div class="fld mt-s">${input('part_name', '', 'placeholder="Ej. O-ring de la tapa de la bomba"')}</div>${btn('+ Requerir pieza', 'addPart', { stop: stop.id }, 'sm ghost')}</div>`;
+  h += `<h2>🧴 Productos para aprobación del cliente</h2><div class="card">${props.length ? props.map((i) => { const ap = i.approval, colr = ap === 'APPROVED' ? COL.ok : ap === 'REJECTED' ? COL.bad : COL.warn; return `<div class="mb"><div class="row between"><b>${esc(i.item_name)}</b><b>${money(i.price)}</b></div><div style="color:${colr};font-weight:700">● ${APPROVAL_TXT[ap]}</div>${ap === 'PENDING' ? `<div class="btns mt-s">${btn('📲 Enviar al cliente', 'sendProp', { id: i.id }, 'sm')}${btn('✅ Aprobó', 'setApproval', { id: i.id, v: 'APPROVED' }, 'sm ok')}${btn('✖ Rechazó', 'setApproval', { id: i.id, v: 'REJECTED' }, 'sm ghost')}</div>` : ''}${ap === 'APPROVED' && i.status !== 'INSTALLED' && i.status !== 'INVOICED' ? muted('Cuando lo apliques, márcalo instalado en Compras para que se cobre en la factura.') : ''}<div class="mt-s">${btn('Quitar', 'delItem', { id: i.id }, 'sm ghost')}</div></div>`; }).join('') : muted('Para fosfato, herbicida, alguicida u otro producto que necesite el visto bueno del cliente.')}<div class="mt-s">${btn('+ Proponer producto', 'propSheet', { stop: stop.id }, 'sm ghost')}</div></div>`;
   const footer = stop.status === 'PENDING' ? btn('▶ Iniciar parada (Check-In GPS)', 'startStop', { id: stop.id })
     : stop.status === 'IN_PROGRESS' ? btn('✓ Completar y enviar (1 toque)', 'completeStop', { id: stop.id, send: '1' }, 'ok') + btn('Completar sin enviar', 'completeStop', { id: stop.id, send: '0' }, 'ghost')
     : btn('📤 Enviar informe al cliente', 'sendStop', { id: stop.id }) + btn('↩ Reabrir servicio (corregir)', 'reopenStop', { id: stop.id }, 'ghost');
@@ -659,6 +743,15 @@ function orderView(id) {
   return { title: w.type, body: h, footer };
 }
 const sqftPrice = (rate, qty) => (rate > 0 && qty > 0 ? r2(rate * qty) : null);
+function renderIssue() {
+  const I = UI.iss, b = document.getElementById('issbox'); if (!b) return;
+  const nv = document.getElementById('iss_note'); if (nv) I.note = nv.value;
+  const help = ISSUE_HELP[I.type];
+  b.innerHTML = `${muted('¿Qué encontraste?')}<div class="chips">${Object.keys(ISSUE_HELP).map((t) => chip(t, I.type === t, 'issType', { v: t })).join('')}</div>
+    ${help && help.causes.length ? `${muted('Causa probable (marca las que apliquen)', 'mt')}<div class="chips">${help.causes.map((c) => chip(c, I.causes.includes(c), 'issTog', { k: 'causes', v: c })).join('')}</div>` : ''}
+    ${help && help.actions.length ? `${muted('Acción tomada o recomendada', 'mt')}<div class="chips">${help.actions.map((c) => chip(c, I.actions.includes(c), 'issTog', { k: 'actions', v: c })).join('')}</div>` : ''}
+    ${I.type ? `${fld('Nota (opcional)', `<input id="iss_note" value="${esc(I.note || '')}">`)}${btn('Guardar problema', 'saveIssue')}` : ''}`;
+}
 function newOrderSheet() {
   const cl = activeClients();
   const props = T('properties').filter((p) => p.client_id === (cl[0] || {}).id);
@@ -672,19 +765,19 @@ function newOrderSheet() {
    5. COMPRAS
    ===================================================================== */
 const SHOP_FLOW = ['REQUIRED', 'PURCHASED', 'INSTALLED', 'INVOICED'];
-const SHOP_LABEL = { REQUIRED: 'Requerido', PURCHASED: 'Comprado', INSTALLED: 'Instalado', INVOICED: 'Facturado' };
-const SHOP_COLOR = { REQUIRED: COL.bad, PURCHASED: COL.warn, INSTALLED: COL.water, INVOICED: COL.ok };
+const SHOP_LABEL = { REJECTED: 'Rechazado', REQUIRED: 'Requerido', PURCHASED: 'Comprado', INSTALLED: 'Instalado', INVOICED: 'Facturado' };
+const SHOP_COLOR = { REJECTED: '#94a3b8', REQUIRED: COL.bad, PURCHASED: COL.warn, INSTALLED: COL.water, INVOICED: COL.ok };
 
 function shopTab() {
   const f = UI.shop;
-  const items = T('shoppingItems').filter((i) => (f.status === 'ALL' || i.status === f.status) && (f.tech === 'ALL' || i.assigned_to === f.tech) && (f.client === 'ALL' || i.client_id === f.client)).sort((a, b) => SHOP_FLOW.indexOf(a.status) - SHOP_FLOW.indexOf(b.status));
+  const items = T('shoppingItems').filter((i) => i.status !== 'REJECTED' && (f.status === 'ALL' || i.status === f.status) && (f.tech === 'ALL' || i.assigned_to === f.tech) && (f.client === 'ALL' || i.client_id === f.client)).sort((a, b) => SHOP_FLOW.indexOf(a.status) - SHOP_FLOW.indexOf(b.status));
   let h = '<div class="chips">' + chip('Todos', f.status === 'ALL', 'shopF', { k: 'status', v: 'ALL' }) + SHOP_FLOW.map((s) => chip(SHOP_LABEL[s], f.status === s, 'shopF', { k: 'status', v: s }, SHOP_COLOR[s])).join('') + '</div>';
   h += muted('Técnico', 'mb') + '<div class="chips">' + chip('Todos', f.tech === 'ALL', 'shopF', { k: 'tech', v: 'ALL' }) + [...new Set([...techList(), ...T('shoppingItems').map((i) => i.assigned_to).filter(Boolean)])].map((t) => chip(t, f.tech === t, 'shopF', { k: 'tech', v: t })).join('') + '</div>';
   h += `<div class="mb">${btn('✏️ Editar nombres del equipo', 'openPdfSettings', {}, 'sm ghost')}</div>`;
   h += muted('Cliente', 'mb') + '<div class="chips">' + chip('Todos', f.client === 'ALL', 'shopF', { k: 'client', v: 'ALL' }) + activeClients().map((c) => chip(c.name, f.client === c.id, 'shopF', { k: 'client', v: c.id })).join('') + '</div>';
   h += items.length ? '<div class="cols">' + items.map((i) => `<div class="card bar tap" style="border-left-color:${SHOP_COLOR[i.status]}" data-act="editItem" data-id="${i.id}"><div class="row between"><b>${esc(i.item_name)}</b>${badge(SHOP_LABEL[i.status], SHOP_COLOR[i.status])}</div>
     ${muted(esc(clientName(i.client_id) + ' · ' + i.assigned_to), 'mt-s')}${muted(`Costo ${money(i.cost)} · Precio ${money(i.price)} · Margen ${money(i.price - i.cost)}`)}
-    ${i.status === 'REQUIRED' || i.status === 'PURCHASED' ? `<div class="mt">${btn(i.status === 'REQUIRED' ? '🛍 Marcar comprado' : '🔧 Marcar instalado', 'advanceItem', { id: i.id })}</div>` : ''}
+    ${i.approval === 'PENDING' ? muted('⏳ Esperando aprobación del cliente', 'mt-s') : ''}${(i.status === 'REQUIRED' || i.status === 'PURCHASED') && i.approval !== 'PENDING' ? `<div class="mt">${btn(i.status === 'REQUIRED' ? '🛍 Marcar comprado' : '🔧 Marcar instalado', 'advanceItem', { id: i.id })}</div>` : ''}
     ${i.status === 'INSTALLED' ? muted('Se cobrará en la próxima factura del cliente.', 'mt-s') : ''}</div>`).join('') + '</div>' : empty('No hay piezas con estos filtros.');
   return { title: 'Compras', sub: 'Requerido → Comprado → Instalado → Facturado', right: btn('+ Pieza', 'newItem', {}, 'sm'), body: h };
 }
@@ -1032,6 +1125,7 @@ function msgTab() {
   const log = [...T('dispatchLog')].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 8);
   h += '<h2>Últimos envíos</h2>' + (log.length ? log.map((l) => `<div class="card"><b>${esc(l.who || clientName(l.client_id))}</b>${muted(`${{ REPORT: 'Informe', INVOICE: 'Factura', BROADCAST: 'Aviso', QUOTE: 'Cotización', STATEMENT: 'Estado de cuenta' }[l.kind]} · ${l.channel} · ${l.format} · ${fmtDateTime(l.at)}`)}</div>`).join('') : empty('Aún no hay envíos registrados.'));
   h += notifCard();
+  h += driveCard();
   h += `<h2>💾 Respaldo de datos</h2><div class="card">Tus datos viven solo en este teléfono. Guarda un respaldo seguido (y súbelo a Drive o envíatelo por WhatsApp/correo).
     <div class="mt-s" style="font-weight:700;color:${backupStale() ? COL.warn : COL.ok}">${S.lastBackup ? 'Último respaldo: ' + fmtDateTime(S.lastBackup) : 'Aún no has hecho ningún respaldo'}</div>
     <div class="mt-s"></div>${btn('💾 Guardar respaldo en el teléfono', 'backupJson')}<div class="mt-s"></div>${btn('📤 Enviar / guardar en Drive o WhatsApp', 'shareBackup', {}, 'ghost')}<div class="mt-s"></div>${btn('📊 Exportar a Excel (.xlsx)', 'exportXlsx', {}, 'ghost')}
@@ -1358,9 +1452,9 @@ function lockNow() { if (!S.lock) return; UI.locked = true; UI.pin = ''; UI.pinE
 function lockHtml() {
   const L = S.lock, wait = Math.max(0, Math.ceil(((L.until || 0) - Date.now()) / 1000));
   const dots = Array.from({ length: L.len }, (_, i) => `<i class="${i < UI.pin.length ? 'on' : ''}"></i>`).join('');
-  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k) => (k === '' ? '<span></span>' : `<button data-act="pinKey" data-k="${k}"${wait ? ' disabled' : ''}>${k}</button>`)).join('');
-  return `<div class="lockscr"><div class="lk-ic">🔒</div><h1>Elite Pool Service PR</h1><div class="muted">${wait ? 'Demasiados intentos' : 'Escribe tu clave'}</div>
-    <div class="dots">${dots}</div><div class="lk-err">${wait ? `Espera ${wait} s para volver a intentar.` : esc(UI.pinErr || '')}</div><div class="keypad">${keys}</div>
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k) => (k === '' ? '<span></span>' : `<button type="button" class="pk" data-k="${k}"${wait ? ' disabled' : ''}>${k}</button>`)).join('');
+  return `<div class="lockscr"><img class="lk-logo" src="icons/icon-192.png" alt=""><h1>Elite Pool Service PR</h1><div class="muted">${wait ? 'Demasiados intentos' : 'Escribe tu clave'}</div>
+    <div class="dots" id="lk_dots">${dots}</div><div class="lk-err" id="lk_err">${wait ? `Espera ${wait} s para volver a intentar.` : esc(UI.pinErr || '')}</div><div class="keypad">${keys}</div>
     <details class="lk-help"><summary>Olvidé mi clave</summary>La clave no se puede recuperar. Si tienes un respaldo (.json), borra los datos del sitio en Chrome (Configuración → Configuración de sitios → Todos los sitios → este sitio → Borrar y restablecer), abre la app y usa «Restaurar desde un respaldo».</details></div>`;
 }
 function lockRender() {
@@ -1369,16 +1463,40 @@ function lockRender() {
   clearInterval(UI.lockTimer); UI.lockTimer = null;
   if (S.lock && S.lock.until > Date.now()) UI.lockTimer = setInterval(() => { if (!UI.locked || S.lock.until <= Date.now()) { clearInterval(UI.lockTimer); UI.lockTimer = null; } if (UI.locked) lockRender(); }, 1000);
 }
+const lkDots = () => document.querySelectorAll('#lk_dots i').forEach((el, i) => el.classList.toggle('on', i < UI.pin.length));
+const lkErr = (t) => { const e = document.getElementById('lk_err'); if (e) e.textContent = t || ''; };
+function pinPress(k) {
+  if (UI.checking || !S.lock || !UI.locked) return;
+  if (S.lock.until > Date.now()) return;
+  if (k === '⌫') UI.pin = UI.pin.slice(0, -1); else if (/^\d$/.test(k) && UI.pin.length < S.lock.len) UI.pin += k; else return;
+  UI.pinErr = ''; lkErr(''); lkDots();
+  try { if (navigator.vibrate) navigator.vibrate(8); } catch (e) { /* sin vibración */ }
+  if (UI.pin.length === S.lock.len) tryPin();
+}
+/** Las teclas responden al instante (pointerdown) y la pantalla no se redibuja en cada toque. */
+function setupLockInput() {
+  document.addEventListener('pointerdown', (e) => {
+    const b = e.target.closest && e.target.closest('.keypad .pk'); if (!b || b.disabled) return;
+    e.preventDefault(); b.classList.add('press'); setTimeout(() => b.classList.remove('press'), 120); pinPress(b.dataset.k);
+  }, { passive: false });
+  document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.keypad .pk')) e.preventDefault(); });
+  document.addEventListener('keydown', (e) => { if (!UI.locked) return; if (e.key === 'Backspace') pinPress('⌫'); else if (/^\d$/.test(e.key)) pinPress(e.key); });
+}
 async function tryPin() {
   const L = S.lock; if (!L || UI.checking) return;
   UI.checking = true;
+  const dotsEl = document.getElementById('lk_dots'); if (dotsEl) dotsEl.classList.add('chk');
   const okp = (await hashPin(UI.pin, L.salt)) === L.hash;
   UI.checking = false;
   if (okp) { L.fails = 0; L.until = 0; UI.locked = false; UI.pin = ''; UI.pinErr = ''; clearInterval(UI.lockTimer); UI.lockTimer = null; persist(); render(); return; }
   L.fails = (L.fails || 0) + 1; UI.pin = '';
   if (L.fails % 5 === 0) { L.until = Date.now() + Math.min(900, 30 * 2 ** (L.fails / 5 - 1)) * 1000; UI.pinErr = ''; }
   else UI.pinErr = `Clave incorrecta (${5 - (L.fails % 5)} intento(s) antes de esperar)`;
-  persist(); lockRender();
+  persist();
+  try { if (navigator.vibrate) navigator.vibrate([40, 40, 40]); } catch (e) { /* sin vibración */ }
+  if (L.until > Date.now()) { lockRender(); return; }
+  const d2 = document.getElementById('lk_dots'); if (d2) { d2.classList.remove('chk'); d2.classList.add('shake'); setTimeout(() => d2.classList.remove('shake'), 400); }
+  lkDots(); lkErr(UI.pinErr);
 }
 function pinSheet(mode) { // 'set' | 'change' | 'remove'
   const cur = mode !== 'set' ? fld('Clave actual', '<input id="lk_cur" type="password" inputmode="numeric" maxlength="6" autocomplete="off">') : '';
@@ -1621,7 +1739,7 @@ const A = {
     const s = find('stops', d.id), p = s && find('properties', s.property_id), c = p && find('clients', p.client_id);
     if (!c) return;
     if (!digits(c.phone)) return alert(c.name + ' no tiene teléfono guardado.');
-    window.open(waLink(c.phone, `Hola ${c.name}, le escribe ${S.settings.biz.name || 'Elite Pool Service PR'}. Voy en camino a su piscina para el servicio de hoy. ¡Hasta pronto!`), '_blank');
+    window.open(waLink(c.phone, `Hola ${c.name}, le escribe ${S.settings.biz.name || 'Elite Pool Service PR'}. Voy en camino para el servicio de hoy. ¡Hasta pronto!`), '_blank');
   },
   reopenStop: (d, el, ev) => {
     if (ev && ev.stopPropagation) ev.stopPropagation();
@@ -1644,6 +1762,7 @@ const A = {
     toast(r === 'ok' ? 'En unos 5 segundos llega el aviso de prueba' : 'Permiso de notificaciones denegado');
   },
   syncNow,
+  driveNow: async () => { UI.driveErr = ''; toast('Conectando con Google…'); const ok = await driveUpload(true); toast(ok ? '☁️ Respaldo subido a Google Drive' : 'No se pudo subir a Drive'); render(); },
   backupJson: () => { downloadBlob(backupBlob(), `respaldo-elite-pool-${todayISO()}.json`); markBackup('Respaldo guardado en Descargas'); },
   shareBackup: async () => {
     const file = new File([backupBlob()], `respaldo-elite-pool-${todayISO()}.json`, { type: 'application/json' });
@@ -1734,7 +1853,8 @@ const A = {
   completeStop: (d) => {
     const s = find('stops', d.id), send = d.send === '1';
     const hasR = s.active_water_body_ids.some((w) => T('readings').some((r) => r.stop_id === s.id && r.water_body_id === w));
-    if (!hasR && !confirm('No guardaste lecturas químicas en esta parada. ¿Completar de todos modos?')) return;
+    const pool = isPoolClient(find('clients', find('properties', s.property_id).client_id));
+    if (pool && !hasR && !confirm('No guardaste lecturas químicas en esta parada. ¿Completar de todos modos?')) return;
     if (s.status !== 'DONE') {
       upsert('stops', { ...s, status: 'DONE', check_out_time: stampFor(s.route_id), completed_at: new Date().toISOString() });
       const r = curRoute();
@@ -1770,6 +1890,54 @@ const A = {
     if (dup) remove('dosages', dup.id);
     else upsert('dosages', { id: uid('ds'), stop_id: d.stop, water_body_id: d.wb, chemical_name: dose.chemical_name, amount: dose.amount, unit: dose.unit });
   },
+  addToRouteSheet: () => {
+    const r = curRoute(), have = new Set(r ? routeStops(r).map((x) => x.property_id) : []);
+    const list = activeProps().filter((p) => !have.has(p.id)).sort((a, b) => clientName(a.client_id).localeCompare(clientName(b.client_id)));
+    openSheet('Añadir a la ruta del ' + fmtDate(routeDate()), `${muted('Sirve para un trabajo especial o un día completo de otro servicio (lavado a presión, pintura…). Los clientes de «otros servicios» no muestran químicos.')}
+      ${list.length ? `<div class="cols">${list.map((p) => `<div class="card tap" data-act="addToRoute" data-pid="${p.id}"><b>${esc(clientName(p.client_id))}</b>${muted(esc(p.address) + (isPoolClient(find('clients', p.client_id)) ? '' : ' · otro servicio'))}</div>`).join('')}</div>` : empty('No hay más propiedades para añadir.')}`);
+  },
+  addToRoute: (d) => {
+    const p = find('properties', d.pid); if (!p) return;
+    let r = curRoute(); if (!r) { r = { id: uid('r'), date: routeDate(), technician_id: ME, status: 'PLANNED' }; upsert('routes', r); }
+    if (r.status === 'DONE') upsert('routes', { ...r, status: 'PLANNED' });
+    addStopsFor(r.id, [p], routeStops(r).length);
+    T('stops').filter((x) => x.route_id === r.id && x.property_id === p.id).forEach((x) => upsert('stops', { ...x, manual: true }));
+    closeSheet(); toast('Añadido a la ruta');
+  },
+  propSheet: (d) => {
+    openSheet('Proponer producto al cliente', `${fld('Producto *', input('pp_name', d.name || '', 'placeholder="Ej. Alguicida, herbicida, removedor de fosfato"'))}
+      <div class="g2">${fld('Cantidad (opcional)', input('pp_qty', '', 'placeholder="Ej. 1 galón"'))}${fld('Precio al cliente ($)', input('pp_price', '', 'inputmode="decimal"'))}</div>
+      ${fld('Mi costo ($, opcional)', input('pp_cost', '', 'inputmode="decimal"'))}${muted('Se guarda como «pendiente de aprobación»: no se cobra hasta que el cliente apruebe y lo marques instalado.')}${btn('Guardar propuesta', 'saveProp', { stop: d.stop })}`);
+  },
+  saveProp: (d) => {
+    const name = $('#pp_name').value.trim(), qty = $('#pp_qty').value.trim(), s = find('stops', d.stop);
+    if (!name) return toast('Escribe el producto');
+    upsert('shoppingItems', { id: uid('sh'), stop_id: s.id, client_id: find('properties', s.property_id).client_id, item_name: qty ? `${name} (${qty})` : name, cost: toNum($('#pp_cost').value) || 0, price: toNum($('#pp_price').value) || 0, status: 'REQUIRED', approval: 'PENDING', assigned_to: techList()[0] || '', created_at: new Date().toISOString() });
+    closeSheet(); toast('Propuesta guardada');
+  },
+  sendProp: (d) => {
+    const i = find('shoppingItems', d.id), c = find('clients', i.client_id);
+    if (!digits(c.phone)) return alert(c.name + ' no tiene teléfono guardado.');
+    window.open(waLink(c.phone, `Hola ${c.name}, le escribe ${S.settings.biz.name || 'Elite Pool Service PR'}. Durante el servicio de su piscina recomendamos este producto:\n\n🧴 ${i.item_name}\nPrecio: ${money(i.price)}\n\n¿Nos autoriza a aplicarlo? Responda SÍ para aprobarlo o NO si prefiere no hacerlo. ¡Gracias!`), '_blank');
+  },
+  setApproval: (d) => {
+    const i = find('shoppingItems', d.id);
+    upsert('shoppingItems', { ...i, approval: d.v, status: d.v === 'REJECTED' ? 'REJECTED' : i.status });
+    toast(d.v === 'APPROVED' ? 'Aprobado: aplícalo y márcalo instalado en Compras' : 'Rechazado por el cliente');
+  },
+  issueSheet: (d) => {
+    UI.iss = { stop: d.stop, type: '', causes: [], actions: [] };
+    openSheet('Registrar problema', '<div id="issbox"></div>'); renderIssue();
+  },
+  issType: (d) => { UI.iss.type = d.v; UI.iss.causes = []; UI.iss.actions = []; renderIssue(); },
+  issTog: (d) => { const a = UI.iss[d.k], i = a.indexOf(d.v); if (i >= 0) a.splice(i, 1); else a.push(d.v); renderIssue(); },
+  saveIssue: () => {
+    const I = UI.iss, s = find('stops', I.stop), note = (($('#iss_note') || {}).value || '').trim();
+    if (!I.type) return toast('Elige el problema');
+    upsert('stops', { ...s, issues: [...(s.issues || []), { id: uid('is'), type: I.type, causes: I.causes, actions: I.actions, note }] });
+    closeSheet(); toast('Problema registrado');
+  },
+  delIssue: (d) => { const s = find('stops', d.stop); upsert('stops', { ...s, issues: (s.issues || []).filter((i) => i.id !== d.id) }); },
   addPart: (d) => {
     const el = $('#part_name'), name = el && el.value.trim(), s = find('stops', d.stop);
     if (!name) return;
@@ -1969,7 +2137,10 @@ async function onChange(e) {
   if (t.dataset.expfile && t.files && t.files[0]) { const f = t.files[0]; t.value = ''; return scanReceipt(f); }
   if (t.dataset.xlt) { const it = UI.xd.items[+t.dataset.xlt]; it.type = t.value; it.cat = EXP_TYPE_CAT[t.value] || 'Otros'; it.man = true; return; }
   if (t.dataset.xf === 'method') { UI.xd.method = t.value; return; }
-  if (t.dataset.chkgroup) {
+  if (t.dataset.phos) {
+    const st = find('stops', t.dataset.phos), v = t.value.trim() === '' ? null : toNum(t.value);
+    upsert('stops', { ...st, phos: { ...(st.phos || {}), [t.dataset.wb]: v } });
+  } else if (t.dataset.chkgroup) {
     const tbl = t.dataset.chkgroup === 'stop' ? 'stops' : 'workOrders', row = find(tbl, t.dataset.owner);
     upsert(tbl, { ...row, checklist: row.checklist.map((c) => ((c.group || '') === t.dataset.g ? { ...c, done: t.checked } : c)) });
   } else if (t.dataset.tasks != null && t.dataset.tasks !== '') {
@@ -2046,10 +2217,11 @@ async function boot() {
   document.addEventListener('input', onInput);
   document.addEventListener('change', onChange);
   window.addEventListener('online', () => { render(); maybeSync(); });
+  setTimeout(() => { const D = S.settings && S.settings.drive; if (D && D.auto && driveOn() && (!D.last || Date.now() - new Date(D.last).getTime() > 20 * 36e5)) driveAuto(); }, 9000);
   window.addEventListener('offline', render);
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); UI.installEvt = e; render(); });
   window.addEventListener('appinstalled', () => { UI.installEvt = null; render(); });
-  setupBack(); setupAutoLock();
+  setupBack(); setupAutoLock(); setupLockInput();
   if (window.EP_NATIVE && window.EP_NATIVE.info) window.EP_NATIVE.info().then((i) => { UI.apk = `${i.version} (build ${i.build})`; }).catch(() => {});
   try {
     const saved = await idbGetStrict('state');

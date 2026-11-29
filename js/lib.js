@@ -23,6 +23,24 @@ const PARAMS = [
   { key: 'salt', label: 'Sal', unit: 'ppm', ok: [2700, 3400], warn: [2400, 4000] },
   { key: 'calcium_hardness', label: 'Dureza de calcio', unit: 'ppm', ok: [200, 400], warn: [150, 500] },
 ];
+/** Clientes de otros servicios (lavado a presión, pintura…): sin piscina ni químicos. */
+const isPoolClient = (c) => !(c && (c.service_name || c.fee_type === 'JOBS'));
+/** Prueba de fosfato (ppb): hasta 100 normal, hasta 500 elevado, más de 500 alto (riesgo de algas). */
+const phosLevel = (v) => (v == null || v === '' || isNaN(v) ? null : +v <= 100 ? 'ok' : +v <= 500 ? 'warn' : 'bad');
+const ISSUE_HELP = {
+  'Agua verde': { causes: ['Poco cloro', 'Algas', 'Filtración insuficiente', 'Fosfatos altos', 'Lluvia / mucho uso'], actions: ['Supercloración', 'Cepillado', 'Alguicida', 'Limpieza / retrolavado del filtro', 'Balance de pH'] },
+  'Agua turbia': { causes: ['Filtro sucio', 'Poco tiempo de filtración', 'pH o alcalinidad fuera de rango', 'Partículas finas'], actions: ['Retrolavado / limpieza del filtro', 'Clarificador', 'Aumentar horas de filtración', 'Balance químico'] },
+  'Fosfatos altos': { causes: ['Fertilizante o lluvia', 'Hojas / materia orgánica', 'Agua de relleno'], actions: ['Removedor de fosfato', 'Limpieza de canastas', 'Volver a probar en la próxima visita'] },
+  'Cloro no se mantiene': { causes: ['Ácido cianúrico bajo', 'Demanda alta (algas / materia orgánica)', 'Clorador con falla', 'Sol intenso'], actions: ['Estabilizador', 'Supercloración', 'Revisar clorador / celda', 'Aumentar dosis de cloro'] },
+  'pH inestable': { causes: ['Alcalinidad fuera de rango', 'Cloro tipo trichlor', 'Agua de relleno'], actions: ['Ajustar alcalinidad', 'Ajustar pH', 'Cambiar tipo de cloro'] },
+  'Bomba con falla': { causes: ['Canasta llena', 'Entrada de aire', 'Sello o rodamiento', 'Capacitor', 'Cebado perdido'], actions: ['Limpiar canasta', 'Revisar tapa / o-ring', 'Cotizar reparación', 'Cebar la bomba'] },
+  'Filtro con presión alta': { causes: ['Filtro sucio', 'Medio gastado', 'Válvula mal posicionada'], actions: ['Retrolavado', 'Limpieza profunda de filtro', 'Cotizar cambio de arena / cartucho'] },
+  'Fuga de agua': { causes: ['Tubería', 'Equipo / conexiones', 'Skimmer o luz', 'Estructura'], actions: ['Prueba de fuga', 'Cotizar reparación', 'Avisar al cliente'] },
+  'Clorador / celda': { causes: ['Celda con sarro', 'Sal baja', 'Celda agotada'], actions: ['Limpiar celda', 'Ajustar sal', 'Cotizar celda nueva'] },
+  'Manchas / sarro': { causes: ['Dureza de calcio alta', 'pH alto', 'Metales'], actions: ['Tratamiento antisarro', 'Cepillado', 'Cotizar limpieza con ácido'] },
+  'Otro problema': { causes: [], actions: [] },
+};
+const APPROVAL_TXT = { PENDING: 'Pendiente de aprobación', APPROVED: 'Aprobado por el cliente', REJECTED: 'Rechazado por el cliente' };
 const LEVEL_LABEL = { ok: 'En rango', warn: 'Precaución', bad: 'Crítico' };
 
 function classify(key, v) {
@@ -327,6 +345,7 @@ const DEFAULT_SETTINGS = {
   receipt: { ask: true, msg: 'Gracias por su pago.' },
   auto: { invoices: true, last: '' },
   notify: { on: false, time: '05:00' },
+  drive: { clientId: '', auto: true, last: '', folderId: '' },
   mileage: { extraMi: '', rate: '' },
   jobTypes: [],
   taskLib: [
@@ -366,7 +385,7 @@ function mergeSettings(saved) {
     if (Array.isArray(saved.taskLib)) out.taskLib = saved.taskLib.filter((g) => g && typeof g.name === 'string').map((g) => ({ id: g.id || 'g' + Math.random().toString(36).slice(2, 7), name: g.name, auto: !!g.auto, tasks: Array.isArray(g.tasks) ? g.tasks.filter((x) => typeof x === 'string' && x.trim()) : [] }));
     if (Array.isArray(saved.jobTypes)) out.jobTypes = saved.jobTypes.filter((x) => typeof x === 'string' && x.trim());
     if (saved && Array.isArray(saved.catalog)) out.catalog = saved.catalog.filter((x) => x && x.name).map((x) => ({ name: String(x.name), price: +x.price || 0 }));
-    for (const k of ['biz', 'pay', 'invoice', 'quote', 'report', 'receipt', 'auto', 'notify', 'mileage']) if (saved[k] && typeof saved[k] === 'object') Object.assign(out[k], saved[k]);
+    for (const k of ['biz', 'pay', 'invoice', 'quote', 'report', 'receipt', 'auto', 'notify', 'mileage', 'drive']) if (saved[k] && typeof saved[k] === 'object') Object.assign(out[k], saved[k]);
     // migración: antes el código de condiciones se guardaba en invoice.terms (compartido con el interruptor de términos)
     if (saved.invoice && typeof saved.invoice.terms === 'string') { out.invoice.termsCode = TERMS.some((t) => t[0] === saved.invoice.terms) ? saved.invoice.terms : 'NET15'; out.invoice.terms = true; }
     if (out.invoice.termsText === 'Pago dentro de 15 días a partir de la fecha de emisión. Gracias por su preferencia.') out.invoice.termsText = 'Gracias por su preferencia.';
@@ -985,7 +1004,7 @@ function buildStopDoc(db, stopId, cfgIn) {
   const route = db.routes.find((r) => r.id === stop.route_id);
   const dateISO = (route && route.date) || stop.check_in_time || new Date().toISOString();
   const date = fmtDate(dateISO);
-  const wbs = db.waterBodies.filter((w) => stop.active_water_body_ids.includes(w.id));
+  const wbs = isPoolClient(client) ? db.waterBodies.filter((w) => stop.active_water_body_ids.includes(w.id)) : [];
   const done = stop.checklist.filter((c) => c.done).map((c) => (c.ask && c.reason ? { ...c, label: `${c.label} (motivo: ${c.reason})` } : c));
   const photos = db.photos.filter((p) => p.owner_type === 'STOP' && p.owner_id === stop.id);
   const parts = db.shoppingItems.filter((i) => i.stop_id === stop.id);
@@ -1039,6 +1058,12 @@ function buildStopDoc(db, stopId, cfgIn) {
         ? { t: 'Atención: ' + att.join('; ') + '.', size: 9.5, c: LC.warn, b: true }
         : { t: 'Todos los parámetros medidos están dentro del rango ideal.', size: 9.5, c: LC.ok, b: true });
     }
+    const ph = stop.phos && stop.phos[wb.id];
+    if (ph != null && ph !== '') {
+      const pl = phosLevel(ph), pt = { ok: 'normal', warn: 'elevado', bad: 'alto' }[pl];
+      text += `${EMOJI[pl]} Fosfatos: ${ph} ppb (${pt})\n`;
+      L.push({ space: 4 }, { t: `Prueba de fosfato: ${ph} ppb — ${pt}`, size: 10, b: true, c: LC[pl] });
+    }
     if (doses.length) {
       text += `Productos aplicados: ${doses.map((d) => `${d.chemical_name} ${d.amount} ${d.unit}`).join(', ')}\n`;
       if (o.doses) {
@@ -1055,11 +1080,22 @@ function buildStopDoc(db, stopId, cfgIn) {
     }
     L.push({ space: 8 });
   });
+  const issues = isPoolClient(client) ? (stop.issues || []) : [];
+  if (issues.length) {
+    const it = (i) => `${i.type}${i.causes && i.causes.length ? ' — causa: ' + i.causes.join(', ') : ''}${i.actions && i.actions.length ? ' — acción: ' + i.actions.join(', ') : ''}${i.note ? ' (' + i.note + ')' : ''}`;
+    text += `\nProblemas encontrados:\n${issues.map((i) => '⚠️ ' + it(i)).join('\n')}\n`;
+    L.push({ bar: 'Problemas encontrados y acción tomada' }, ...issues.map((i) => ({ t: '• ' + it(i), size: 10, pad: 3 })), { space: 8 });
+  }
+  const props = parts.filter((i) => i.approval);
+  if (props.length) {
+    text += `\nProductos propuestos:\n${props.map((i) => `🧴 ${i.item_name}: ${money(i.price)} — ${APPROVAL_TXT[i.approval]}`).join('\n')}\n`;
+    L.push({ bar: 'Productos propuestos' }, ...props.map((i) => ({ size: 10, pad: 3, line: true, row: [{ t: i.item_name, w: 0.5 }, { t: money(i.price), w: 0.2, align: 'right' }, { t: APPROVAL_TXT[i.approval], w: 0.3, align: 'right', b: true }] })), { space: 8 });
+  }
   if (done.length) {
     text += `\nTrabajo realizado:\n${done.map((c) => '✔ ' + c.label).join('\n')}\n`;
     if (o.checklist) L.push({ bar: 'Trabajo realizado' }, ...sideBySide(done.map((c) => c.label)), { space: 8 });
   }
-  if (o.parts && parts.length) L.push({ bar: 'Piezas de esta visita' }, ...parts.map((p) => ({ size: 10, pad: 3, line: true, row: [{ t: p.item_name, w: 0.75 }, { t: PST[p.status], w: 0.25, align: 'right', b: true }] })), { space: 8 });
+  if (o.parts && parts.filter((i) => !i.approval).length) L.push({ bar: 'Piezas de esta visita' }, ...parts.filter((i) => !i.approval).map((p) => ({ size: 10, pad: 3, line: true, row: [{ t: p.item_name, w: 0.75 }, { t: PST[p.status], w: 0.25, align: 'right', b: true }] })), { space: 8 });
   if (stop.client_note && stop.client_note.trim()) {
     text += `\nObservaciones: ${stop.client_note.trim()}\n`;
     if (o.notes) L.push({ bar: 'Observaciones' }, { t: stop.client_note.trim(), size: 10 }, { space: 8 });
@@ -1623,4 +1659,4 @@ async function processPhoto(file, kind, coords) {
   return { uri: cv.toDataURL('image/jpeg', 0.72), w, h };
 }
 
-if (typeof module !== 'undefined') module.exports = { buildChecklist, groupToItems, SUPER_REASONS, invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };
+if (typeof module !== 'undefined') module.exports = { isPoolClient, phosLevel, ISSUE_HELP, APPROVAL_TXT, buildChecklist, groupToItems, SUPER_REASONS, invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };
