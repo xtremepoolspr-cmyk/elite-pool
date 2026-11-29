@@ -100,16 +100,19 @@ a{color:var(--water);font-weight:600;text-decoration:none}
 .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--slate);color:#fff;padding:10px 16px;border-radius:20px;font-size:14px;z-index:60;max-width:90%}
 
 /* pantalla de bloqueo */
-.lockscr{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;background:var(--slate);color:#fff;text-align:center;overflow-y:auto}
-.lockscr h1{font-size:22px;margin:6px 0 4px}.lockscr .muted{color:#94a3b8}
-.lk-ic{font-size:44px}
-.dots{display:flex;gap:14px;margin:22px 0 6px;min-height:16px}
-.dots i{width:16px;height:16px;border-radius:50%;border:2px solid #64748b}.dots i.on{background:var(--water);border-color:var(--water)}
-.lk-err{min-height:20px;font-size:13px;color:#fca5a5;margin-bottom:10px}
-.keypad{display:grid;grid-template-columns:repeat(3,76px);gap:14px}
-.keypad button{height:76px;border-radius:50%;background:#1e293b;color:#fff;font-size:28px;font-weight:600}
-.keypad button:active{background:var(--water)}.keypad button[disabled]{opacity:.35}
-.lk-help{margin-top:22px;font-size:12px;color:#94a3b8;max-width:320px}.lk-help summary{cursor:pointer}
+.lockscr{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;background:linear-gradient(160deg,#0b1f3a 0%,#0f3d78 55%,#0a84c6 100%);color:#fff;text-align:center;overflow-y:auto;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+.lockscr h1{font-size:20px;margin:10px 0 4px;letter-spacing:.3px}.lockscr .muted{color:#bcd7f0}
+.lk-logo{width:84px;height:84px;border-radius:22px;background:#fff;padding:6px;box-shadow:0 10px 30px rgba(0,0,0,.35);object-fit:contain}
+.dots{display:flex;gap:16px;margin:26px 0 8px;min-height:18px}
+.dots i{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.6);transition:background .12s,transform .12s}.dots i.on{background:#fff;border-color:#fff;transform:scale(1.15)}
+.dots.chk i.on{opacity:.55}
+.dots.shake{animation:lkshake .4s}
+@keyframes lkshake{0%,100%{transform:translateX(0)}20%{transform:translateX(-12px)}40%{transform:translateX(12px)}60%{transform:translateX(-8px)}80%{transform:translateX(8px)}}
+.lk-err{min-height:20px;font-size:13px;color:#ffd0d0;margin-bottom:12px}
+.keypad{display:grid;grid-template-columns:repeat(3,78px);gap:16px}
+.keypad .pk{height:78px;border-radius:50%;background:rgba(255,255,255,.14);color:#fff;font-size:30px;font-weight:500;border:1px solid rgba(255,255,255,.18);-webkit-tap-highlight-color:transparent;transition:background .08s,transform .08s}
+.keypad .pk.press,.keypad .pk:active{background:rgba(255,255,255,.38);transform:scale(.94)}.keypad .pk[disabled]{opacity:.3}
+.lk-help{margin-top:22px;font-size:12px;color:#bcd7f0;max-width:320px}.lk-help summary{cursor:pointer}
 
 /* calendario de fechas específicas */
 .calw,.calg{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
