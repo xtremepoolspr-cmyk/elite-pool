@@ -144,16 +144,26 @@ jobs:
           assert '</manifest>' in s
           open(p, 'w', encoding='utf-8').write(s.replace('</manifest>', add + '</manifest>'))
           PY_EOF
-          sed -i "s/versionCode 1/versionCode ${GITHUB_RUN_NUMBER}/; s/versionName \"1.0\"/versionName \"1.${GITHUB_RUN_NUMBER}\"/" android/app/build.gradle
+          VC=$((1000 + GITHUB_RUN_NUMBER))
+          sed -i -E "s/versionCode [0-9]+/versionCode ${VC}/; s/versionName \"[^\"]*\"/versionName \"1.${GITHUB_RUN_NUMBER}\"/" android/app/build.gradle
+          grep -E "versionCode|versionName" android/app/build.gradle
+          grep -q "versionCode ${VC}" android/app/build.gradle || { echo "No se pudo fijar el versionCode en build.gradle"; exit 1; }
           R=android/app/src/main/res
           rm -f $R/mipmap-anydpi-v26/*.xml || true
-          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
-            n=${d%%:*}; z=${d##*:}; mkdir -p $R/mipmap-$n
-            for f in ic_launcher ic_launcher_round ic_launcher_foreground; do
-              IM=$(command -v magick || command -v convert || true)
-              [ -n "$IM" ] && $IM ../icons/icon-512.png -resize ${z}x${z} $R/mipmap-$n/$f.png || true
-            done
-          done
+          python3 -m pip install --quiet pillow || pip install --quiet pillow || true
+          python3 - <<'ICON_EOF'
+          import os
+          from PIL import Image
+          src = Image.open("../icons/icon-512.png").convert("RGBA")
+          R = "android/app/src/main/res"
+          for n, z in (("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)):
+              d = f"{R}/mipmap-{n}"
+              os.makedirs(d, exist_ok=True)
+              im = src.resize((z, z), Image.LANCZOS)
+              for f in ("ic_launcher", "ic_launcher_round", "ic_launcher_foreground"):
+                  im.save(f"{d}/{f}.png")
+          print("Iconos generados con el logo")
+          ICON_EOF
           mkdir -p ~/.android
           if [ -f ../apk-clave.keystore ]; then
             cp ../apk-clave.keystore ~/.android/debug.keystore
