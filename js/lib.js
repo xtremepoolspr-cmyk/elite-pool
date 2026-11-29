@@ -329,6 +329,10 @@ const DEFAULT_SETTINGS = {
   notify: { on: false, time: '05:00' },
   mileage: { extraMi: '', rate: '' },
   jobTypes: [],
+  taskLib: [
+    { id: 'g_reg', name: 'Mantenimiento regular', auto: true, tasks: ['Cepillar paredes y escalones', 'Aspirar el fondo', 'Vaciar canastas de skimmer y bomba', 'Revisar presión del filtro', 'Probar y balancear el agua', 'Verificar nivel de agua', 'Revisar equipos (bomba, clorador)'] },
+    { id: 'g_super', name: 'Supercloración', auto: true, tasks: ['?Supercloración'] },
+  ],
   report: {
     logo: false, showName: true, bizInfo: true, clientBlock: true, times: true, tech: true, readings: true, ideal: true, previous: true,
     summary: true, doses: true, equipment: false, checklist: true, notes: true, parts: true, photos: true, footer: true,
@@ -350,9 +354,16 @@ const eqDefault = () => EQ_CATS.flatMap((cat, ci) => (EQ_DEFAULT[cat] || []).map
 const eqMarkup = (e, st) => (e.markup !== '' && e.markup != null && !isNaN(+e.markup) ? +e.markup : +st.markup || 0);
 const eqPrice = (e, st) => (+e.cost > 0 ? Math.round(+e.cost * (1 + eqMarkup(e, st) / 100) * 100) / 100 : 0);
 const tierPrice = (gal, tiers) => { const t = (tiers || []).filter((x) => +x.upTo > 0 && +x.price > 0).sort((a, b) => a.upTo - b.upTo).find((x) => gal <= +x.upTo); return t ? +t.price : null; };
+/** Convierte un grupo de la biblioteca en tareas de checklist. Una tarea que empieza con «?» pregunta si se hizo y el motivo. */
+const SUPER_REASONS = ['Cloro combinado', 'Algas', 'Después de lluvia / fiesta', 'Otro motivo'];
+function groupToItems(prefix, g, tag) {
+  return g.tasks.map((raw, i) => { const ask = /^\?/.test(raw), label = raw.replace(/^\?\s*/, '').trim(); return { id: `${prefix}_${tag || g.id}_${i}`, label, done: false, group: g.name, ...(ask ? { ask: true } : {}) }; }).filter((x) => x.label);
+}
+const buildChecklist = (prefix, lib, onlyAuto = true) => (lib || []).filter((g) => !onlyAuto || g.auto).flatMap((g) => groupToItems(prefix, g));
 function mergeSettings(saved) {
   const out = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
   if (saved && typeof saved === 'object') {
+    if (Array.isArray(saved.taskLib)) out.taskLib = saved.taskLib.filter((g) => g && typeof g.name === 'string').map((g) => ({ id: g.id || 'g' + Math.random().toString(36).slice(2, 7), name: g.name, auto: !!g.auto, tasks: Array.isArray(g.tasks) ? g.tasks.filter((x) => typeof x === 'string' && x.trim()) : [] }));
     if (Array.isArray(saved.jobTypes)) out.jobTypes = saved.jobTypes.filter((x) => typeof x === 'string' && x.trim());
     if (saved && Array.isArray(saved.catalog)) out.catalog = saved.catalog.filter((x) => x && x.name).map((x) => ({ name: String(x.name), price: +x.price || 0 }));
     for (const k of ['biz', 'pay', 'invoice', 'quote', 'report', 'receipt', 'auto', 'notify', 'mileage']) if (saved[k] && typeof saved[k] === 'object') Object.assign(out[k], saved[k]);
@@ -975,7 +986,7 @@ function buildStopDoc(db, stopId, cfgIn) {
   const dateISO = (route && route.date) || stop.check_in_time || new Date().toISOString();
   const date = fmtDate(dateISO);
   const wbs = db.waterBodies.filter((w) => stop.active_water_body_ids.includes(w.id));
-  const done = stop.checklist.filter((c) => c.done);
+  const done = stop.checklist.filter((c) => c.done).map((c) => (c.ask && c.reason ? { ...c, label: `${c.label} (motivo: ${c.reason})` } : c));
   const photos = db.photos.filter((p) => p.owner_type === 'STOP' && p.owner_id === stop.id);
   const parts = db.shoppingItems.filter((i) => i.stop_id === stop.id);
   const PST = { REQUIRED: 'Requerida', PURCHASED: 'Comprada', INSTALLED: 'Instalada', INVOICED: 'Instalada' };
@@ -1612,4 +1623,4 @@ async function processPhoto(file, kind, coords) {
   return { uri: cv.toDataURL('image/jpeg', 0.72), w, h };
 }
 
-if (typeof module !== 'undefined') module.exports = { invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };
+if (typeof module !== 'undefined') module.exports = { buildChecklist, groupToItems, SUPER_REASONS, invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };

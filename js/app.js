@@ -1,7 +1,7 @@
 /* Elite Pool Service PR — PWA (sin dependencias). Estado local en IndexedDB, funciona offline. */
 'use strict';
 
-const APP_VERSION = 'v54 · Otros servicios, tipos propios y pie²';
+const APP_VERSION = 'v55 · Tareas personalizadas y grupos';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -230,7 +230,7 @@ function addStopsFor(rid, propList, offset) {
   const props = propList.filter((p) => !have.has(p.id));
   const draft = props.map((p) => ({ id: uid('s'), route_id: rid, property_id: p.id, order_index: 0, check_in_time: null, check_out_time: null, check_in_lat: null, check_in_lng: null, status: 'PENDING', manual: !isSched(p, (find('routes', rid) || {}).date || ''), checklist: [], active_water_body_ids: T('waterBodies').filter((w) => w.property_id === p.id).slice(0, 1).map((w) => w.id) }));
   const order = optimizeOrder(draft, T('properties'));
-  draft.forEach((s) => upsert('stops', { ...s, order_index: offset + order.indexOf(s.id), checklist: mkChecklist(s.id) }));
+  draft.forEach((s) => upsert('stops', { ...s, order_index: offset + order.indexOf(s.id), checklist: buildChecklist(s.id, S.settings.taskLib) }));
   return draft.length;
 }
 function weekStrip() {
@@ -452,7 +452,7 @@ function stopView(id) {
     const key = `${stop.id}_${w.id}`;
     h += `<h2>🧪 ${esc(w.name)}</h2>` + readingForm(key, w.gallons, draftOf(key, r), { stop: stop.id, wb: w.id }, 'saveStopReading', { stop: stop.id, wb: w.id, key }, 'Guardar lecturas');
   });
-  h += '<h2>Lista de verificación</h2><div class="card">' + stop.checklist.map((c) => `<div class="chk"><span class="t ${c.done ? 'done' : ''}">${esc(c.label)}</span><label class="sw"><input type="checkbox" data-chk="stop" data-owner="${stop.id}" data-id="${c.id}"${c.done ? ' checked' : ''}><i></i></label></div>`).join('') + '</div>';
+  h += '<h2>Lista de verificación</h2>' + checklistHtml(stop, 'stop');
   h += '<h2>Fotos Antes / Después</h2>' + photoStrip('STOP', stop.id);
   h += `<h2>Observaciones para el cliente</h2><div class="card"><textarea id="note_${stop.id}" data-note="${stop.id}" style="width:100%;min-height:84px;padding:10px 14px;border:1.5px solid var(--border);border-radius:12px" placeholder="Ej. Se limpió la canasta de la bomba. Se recomienda…">${esc(stop.client_note || '')}</textarea>${muted('Aparece en el informe PDF y en el texto enviado.', 'mt-s')}</div>`;
   const parts = T('shoppingItems').filter((i) => i.stop_id === stop.id);
@@ -464,6 +464,25 @@ function stopView(id) {
   return { title: client.name, body: h, footer };
 }
 
+/** Checklist con grupos (un interruptor marca todo el grupo), preguntas con motivo y botón para añadir más tareas. */
+function checklistHtml(row, kind) {
+  const sw = (c) => `<label class="sw"><input type="checkbox" data-chk="${kind}" data-owner="${row.id}" data-id="${c.id}"${c.done ? ' checked' : ''}><i></i></label>`;
+  const item = (c) => `<div class="chk"><span class="t ${c.done ? 'done' : ''}">${esc(c.label)}${c.ask ? muted('¿Se hizo? Márcalo y elige el motivo.') : ''}</span>${sw(c)}</div>${c.ask && c.done ? `<div class="chips mb">${SUPER_REASONS.map((r) => chip(r, c.reason === r, 'chkReason', { kind, owner: row.id, id: c.id, v: r })).join('')}</div>` : ''}`;
+  const order = [], map = {};
+  row.checklist.forEach((c) => { const g = c.group || ''; if (!(g in map)) { map[g] = []; order.push(g); } map[g].push(c); });
+  const body = order.map((g) => {
+    const list = map[g], all = list.every((c) => c.done);
+    const head = g && list.length > 1 ? `<div class="chk" style="background:var(--bg2,#f1f5f9);border-radius:8px;padding:4px 8px"><b>${esc(g)} <span class="muted">${list.filter((c) => c.done).length}/${list.length}</span></b><label class="sw"><input type="checkbox" data-chkgroup="${kind}" data-owner="${row.id}" data-g="${esc(g)}"${all ? ' checked' : ''}><i></i></label></div>` : '';
+    return head + list.map(item).join('');
+  }).join('');
+  return `<div class="card">${body || muted('Sin tareas todavía.')}<div class="mt-s">${btn('+ Agregar tareas', 'taskSheet', { kind, owner: row.id }, 'sm ghost')}</div></div>`;
+}
+function taskLibCard() {
+  const lib = S.settings.taskLib;
+  return `<h2>✅ Tareas y grupos</h2>${muted('Crea grupos de tareas (ej. «Mantenimiento regular», «Lavado a presión»). En la parada, marcar el grupo marca todas sus tareas. Una tarea por línea; si empieza con ? se pregunta «¿se hizo?» y el motivo (ej. ?Supercloración). Los grupos con «incluir en cada parada» se añaden solos a las rutas nuevas; los demás los agregas con «+ Agregar tareas» en una parada u orden.')}
+  ${lib.map((g, i) => `<div class="card mt-s">${fld('Nombre del grupo', `<input data-setv="taskLib.${i}.name" value="${esc(g.name)}">`)}${fld('Tareas (una por línea)', `<textarea data-tasks="${i}" rows="6">${esc(g.tasks.join('\n'))}</textarea>`)}<div class="chk"><span class="t">Incluir en cada parada nueva</span><label class="sw"><input type="checkbox" data-set="taskLib.${i}.auto"${g.auto ? ' checked' : ''}><i></i></label></div>${btn('Eliminar grupo', 'delTaskGroup', { i }, 'sm ghost')}</div>`).join('')}
+  <div class="mt">${btn('+ Nuevo grupo de tareas', 'addTaskGroup', {}, 'ghost')}</div>${muted('Los cambios aplican a las paradas que se creen desde ahora; las paradas ya creadas conservan sus tareas.')}`;
+}
 function photoStrip(ownerType, ownerId) {
   const photos = T('photos').filter((p) => p.owner_type === ownerType && p.owner_id === ownerId);
   const inp = (kind, cam) => `<input type="file" accept="image/*"${cam ? ' capture="environment"' : ' multiple'} hidden data-photo="${kind}" data-owner="${ownerType}" data-id="${ownerId}">`;
@@ -633,7 +652,7 @@ function orderView(id) {
   const w = find('workOrders', id);
   if (!w) return { title: '—', body: empty('Orden no encontrada.') };
   const h = `<div class="card"><b>${esc(clientName(w.client_id))}</b>${muted(esc((find('properties', w.property_id) || {}).address || ''))}${w.description ? `<div class="mt-s">${esc(w.description)}</div>` : ''}<div class="mt-s">${badge(WO_LABEL[w.status], WO_COLOR[w.status])}</div></div>
-    <h2>Tareas</h2><div class="card">${w.checklist.map((c) => `<div class="chk"><span class="t ${c.done ? 'done' : ''}">${esc(c.label)}</span><label class="sw"><input type="checkbox" data-chk="order" data-owner="${w.id}" data-id="${c.id}"${c.done ? ' checked' : ''}><i></i></label></div>`).join('')}</div>
+    <h2>Tareas</h2>${checklistHtml(w, 'order')}
     <h2>Evidencia fotográfica</h2>${photoStrip('WORK_ORDER', w.id)}
     <h2>Precio y nota para el cliente</h2>${fld('Precio ($)', input('wo_price', w.price, 'inputmode="decimal"'))}${muted('Por pie cuadrado: llena precio por pie² y pies; al guardar se calcula el precio.')}${fld('Precio por pie² ($)', input('wo_rate', w.rate || '', 'inputmode="decimal"'))}${fld('Pies cuadrados', input('wo_qty', w.qty || '', 'inputmode="decimal"'))}${fld('Comentario para el cliente', `<textarea id="wo_note" placeholder="Qué se hizo, recomendaciones…">${esc(w.client_note)}</textarea>`)}${btn('Guardar precio y nota', 'saveOrderNote', { id: w.id }, 'ghost')}`;
   const footer = w.status === 'OPEN' ? btn('▶ Iniciar orden', 'setOrderStatus', { id: w.id, v: 'IN_PROGRESS' }) : w.status === 'IN_PROGRESS' ? btn('✓ Completar orden', 'setOrderStatus', { id: w.id, v: 'DONE' }, 'ok') : w.status === 'DONE' ? muted('Completada: se cobrará en la próxima factura del cliente.') : '';
@@ -1023,8 +1042,9 @@ function msgTab() {
     <h2>Sistema y sincronización</h2><div class="card"><b style="color:${online() ? COL.ok : COL.warn}">${online() ? '● En línea' : '● Modo offline'}</b>${muted(`${S.queue.length} cambio(s) pendientes · Última sincronización: ${S.lastSync ? fmtDateTime(S.lastSync) : 'nunca'}`)}
     <div class="row between mt"><span>Simular modo sin conexión (prueba)</span><label class="sw"><input type="checkbox" data-sim="1"${UI.simOffline ? ' checked' : ''}><i></i></label></div>
     <div class="mt"></div>${btn(UI.syncing ? 'Sincronizando…' : 'Sincronizar ahora', 'syncNow', {}, 'ghost')}${muted('Versión de la app: ' + APP_VERSION + (UI.apk ? ' · APK ' + UI.apk : ''), 'mt-s')}${UI.installEvt ? '<div class="mt-s"></div>' + btn('📲 Instalar app en este teléfono', 'install', {}, 'dark') : ''}</div>`;
-  const SET_TABS = [['negocio', '🏢', 'Negocio'], ['facturas', '🧾', 'Facturas'], ['cotiz', '📝', 'Cotizaciones'], ['informe', '📄', 'Informes'], ['quimicos', '🧪', 'Químicos'], ['mensajes', '💬', 'Mensajes'], ['avisos', '🔔', 'Avisos'], ['respaldo', '💾', 'Respaldo'], ['sistema', '⚙️', 'Sistema']];
+  const SET_TABS = [['negocio', '🏢', 'Negocio'], ['facturas', '🧾', 'Facturas'], ['cotiz', '📝', 'Cotizaciones'], ['informe', '📄', 'Informes'], ['quimicos', '🧪', 'Químicos'], ['tareas', '✅', 'Tareas'], ['mensajes', '💬', 'Mensajes'], ['avisos', '🔔', 'Avisos'], ['respaldo', '💾', 'Respaldo'], ['sistema', '⚙️', 'Sistema']];
   const groups = pdfGroups();
+  groups.tareas = taskLibCard();
   h.split(/(?=<h2)/).forEach((part) => {
     const t = part.replace(/<[^>]+>/g, '').slice(0, 30);
     const k = /^Documentos PDF/.test(t) ? null : /Motor|Aviso masivo|Últimos envíos/.test(t) ? 'mensajes' : /Aviso diario/.test(t) ? 'avisos' : /Respaldo/.test(t) ? 'respaldo' : /Clave|Sistema/.test(t) ? 'sistema' : null;
@@ -1785,6 +1805,16 @@ const A = {
   chemWb: (d) => { UI.chem.wbId = d.id; UI.chem.gal = ''; UI.chem.n++; render(); },
 
   /* órdenes */
+  chkReason: (d) => { const tbl = d.kind === 'stop' ? 'stops' : 'workOrders', row = find(tbl, d.owner); upsert(tbl, { ...row, checklist: row.checklist.map((c) => (c.id === d.id ? { ...c, reason: c.reason === d.v ? '' : d.v } : c)) }); },
+  taskSheet: (d) => {
+    const row = find(d.kind === 'stop' ? 'stops' : 'workOrders', d.owner), have = new Set(row.checklist.map((c) => c.group));
+    openSheet('Agregar tareas', `${S.settings.taskLib.map((g, i) => `<div class="row between mt-s"><div><b>${esc(g.name)}</b>${muted(g.tasks.length + ' tarea(s)')}</div>${have.has(g.name) ? muted('ya está') : btn('Agregar', 'addTaskGroupTo', { kind: d.kind, owner: d.owner, i }, 'sm')}</div>`).join('')}
+      <h2>Tarea suelta</h2>${fld('Escribe la tarea', '<input id="t_new" placeholder="Ej.: Lavar la acera del frente">')}${btn('Agregar tarea', 'addTaskOne', { kind: d.kind, owner: d.owner })}`);
+  },
+  addTaskGroupTo: (d) => { const tbl = d.kind === 'stop' ? 'stops' : 'workOrders', row = find(tbl, d.owner), g = S.settings.taskLib[+d.i]; upsert(tbl, { ...row, checklist: [...row.checklist, ...groupToItems(row.id, g, 'x' + uid('')).filter(Boolean)] }); closeSheet(); },
+  addTaskOne: (d) => { const v = $('#t_new').value.trim(); if (!v) return toast('Escribe la tarea'); const tbl = d.kind === 'stop' ? 'stops' : 'workOrders', row = find(tbl, d.owner); upsert(tbl, { ...row, checklist: [...row.checklist, { id: uid('t'), label: v, done: false }] }); closeSheet(); },
+  addTaskGroup: () => { S.settings.taskLib.push({ id: uid('g'), name: 'Nuevo grupo', auto: false, tasks: [] }); persist(); render(); },
+  delTaskGroup: (d) => { if (confirm('¿Eliminar este grupo de tareas?')) { S.settings.taskLib.splice(+d.i, 1); persist(); render(); } },
   setOrderFilter: (d) => { UI.orderFilter = d.v; render(); },
   openOrder: (d) => go('order', d.id), newOrder: newOrderSheet,
   createOrder: () => {
@@ -1939,7 +1969,12 @@ async function onChange(e) {
   if (t.dataset.expfile && t.files && t.files[0]) { const f = t.files[0]; t.value = ''; return scanReceipt(f); }
   if (t.dataset.xlt) { const it = UI.xd.items[+t.dataset.xlt]; it.type = t.value; it.cat = EXP_TYPE_CAT[t.value] || 'Otros'; it.man = true; return; }
   if (t.dataset.xf === 'method') { UI.xd.method = t.value; return; }
-  if (t.dataset.chk) { // checklist de parada u orden
+  if (t.dataset.chkgroup) {
+    const tbl = t.dataset.chkgroup === 'stop' ? 'stops' : 'workOrders', row = find(tbl, t.dataset.owner);
+    upsert(tbl, { ...row, checklist: row.checklist.map((c) => ((c.group || '') === t.dataset.g ? { ...c, done: t.checked } : c)) });
+  } else if (t.dataset.tasks != null && t.dataset.tasks !== '') {
+    S.settings.taskLib[+t.dataset.tasks].tasks = t.value.split('\n').map((x) => x.trim()).filter(Boolean); persist();
+  } else if (t.dataset.chk) { // checklist de parada u orden
     const tbl = t.dataset.chk === 'stop' ? 'stops' : 'workOrders', row = find(tbl, t.dataset.owner);
     upsert(tbl, { ...row, checklist: row.checklist.map((c) => (c.id === t.dataset.id ? { ...c, done: t.checked } : c)) });
   } else if (t.dataset.restore && t.files && t.files[0]) { const f = t.files[0]; t.value = ''; restoreBackup(f);
