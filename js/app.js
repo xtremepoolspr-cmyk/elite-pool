@@ -1,7 +1,7 @@
 /* Elite Pool Service PR — PWA (sin dependencias). Estado local en IndexedDB, funciona offline. */
 'use strict';
 
-const APP_VERSION = 'v58 · Problemas, fosfato, productos, Drive';
+const APP_VERSION = 'v60 · Problemas, fosfato, productos, Drive';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -458,7 +458,7 @@ function routesTab() {
   const inRoute = new Set(stops.map((s) => s.property_id));
   const missing = scheduledProps(date).filter((p) => !inRoute.has(p.id));
   let h = backupBanner() + (isToday ? carryHtml() : '') + weekStrip() + `<div class="progress"><i style="width:${stops.length ? (done / stops.length) * 100 : 0}%"></i></div>${mapHtml(stops)}`;
-  h += `<div class="btns" style="margin:0 0 12px">${btn('+ Añadir cliente', 'addToRouteSheet', {}, 'sm ghost')}${btn('↕ Optimizar ruta', 'optimize', {}, 'sm ghost')}${url ? `<a class="btn sm ghost" href="${esc(url)}" target="_blank" rel="noopener">🗺 Abrir en Mapas</a>` : ''}${btn('📲 Enviarme la ruta', 'sendRouteWa', {}, 'sm ghost')}${stops.some((s) => s.status === 'PENDING') ? btn('↪ Pasar pendientes a otro día', 'moveSheet', { ids: stops.filter((s) => s.status === 'PENDING').map((s) => s.id).join(',') }, 'sm ghost') : ''}</div>`;
+  h += `<div class="btns" style="margin:0 0 12px">${btn('↕ Optimizar ruta', 'optimize', {}, 'sm ghost')}${url ? `<a class="btn sm ghost" href="${esc(url)}" target="_blank" rel="noopener">🗺 Abrir en Mapas</a>` : ''}${btn('📲 Enviarme la ruta', 'sendRouteWa', {}, 'sm ghost')}${stops.some((s) => s.status === 'PENDING') ? btn('↪ Pasar pendientes a otro día', 'moveSheet', { ids: stops.filter((s) => s.status === 'PENDING').map((s) => s.id).join(',') }, 'sm ghost') : ''}</div>`;
   h += pausedNote(date) ? `<div class="mb">${pausedNote(date)}</div>` : '';
   if (missing.length) h += `<div class="mb">${btn(`+ Añadir ${missing.length} propiedad(es) programadas que faltan`, 'addMissing', {}, 'ghost')}</div>`;
   h += '<div class="cols">' + stops.map((s) => {
@@ -473,6 +473,7 @@ function routesTab() {
       ${s.check_in_time ? muted(`Entrada ${fmtTime(s.check_in_time)}${s.check_out_time ? ' · Salida ' + fmtTime(s.check_out_time) : ''}`, 'mt-s') : ''}
       <div class="mt">${actions}</div></div>`;
   }).join('') + '</div>';
+  h += `<div class="mt" style="text-align:center">${btn('+ Añadir otro cliente a este día', 'addToRouteSheet', {}, 'sm ghost')}</div>`;
   return { title, sub, right, body: h };
 }
 
