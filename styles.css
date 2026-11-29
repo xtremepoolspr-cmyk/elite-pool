@@ -19,7 +19,7 @@ a{color:var(--water);font-weight:600;text-decoration:none}
 .main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
 .banner{padding:6px 12px;text-align:center;font-size:12px;font-weight:700;color:#fff;background:var(--water)}
 .banner.off{background:var(--warn)}
-.page{flex:1;overflow-y:auto;padding:12px 16px 24px;-webkit-overflow-scrolling:touch}
+.page{flex:1;overflow-y:auto;overflow-x:hidden;min-width:0;padding:12px 16px 24px;-webkit-overflow-scrolling:touch}
 .top{display:flex;align-items:center;gap:8px;padding:12px 16px 4px}
 .nav{display:flex;background:#fff;border-top:1px solid var(--border);padding-bottom:env(safe-area-inset-bottom)}
 .nav button{flex:1;padding:8px 0 6px;font-size:9.5px;font-weight:700;color:var(--muted);position:relative;min-height:54px}
@@ -42,7 +42,7 @@ a{color:var(--water);font-weight:600;text-decoration:none}
 .btn.ghost{background:#fff;color:var(--water);border:1.5px solid var(--water)}
 .btn.ok{background:var(--ok)}.btn.danger{background:var(--bad)}.btn.dark{background:var(--slate)}
 .btn[disabled]{opacity:.4;pointer-events:none}
-.btns{display:flex;gap:8px;margin-top:10px}.btns .btn{flex:1}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.btns .btn{flex:1 1 70px;min-width:0}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
 .chip{min-height:40px;padding:0 14px;border-radius:20px;border:1.5px solid var(--border);background:#fff;font-weight:600;font-size:14px}
 .chip.on{background:var(--c,var(--water));border-color:var(--c,var(--water));color:#fff}
