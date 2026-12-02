@@ -1,7 +1,7 @@
 /* Elite Pool Service PR — PWA (sin dependencias). Estado local en IndexedDB, funciona offline. */
 'use strict';
 
-const APP_VERSION = 'v60 · Problemas, fosfato, productos, Drive';
+const APP_VERSION = 'v63 · Huella, fosfato, productos, Drive';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -366,24 +366,28 @@ function notifCard() {
    Usa el inicio de sesión de Google (GIS) con permiso «drive.file»: la app solo ve la carpeta que ella misma crea. */
 const DRV = { token: null, exp: 0, busy: false };
 const driveOn = () => !!(S.settings.drive.clientId || '').trim();
-function loadGis() {
-  return new Promise((res, rej) => {
-    if (window.google && google.accounts && google.accounts.oauth2) return res();
-    const sc = document.createElement('script'); sc.src = 'https://accounts.google.com/gsi/client'; sc.onload = () => res();
-    sc.onerror = () => rej(new Error('No pude cargar el inicio de sesión de Google (¿hay internet?)')); document.head.appendChild(sc);
-  });
-}
+const driveRedirect = () => location.origin + location.pathname;
+const isApk = () => !!window.EP_NATIVE;
+/** Inicio de sesión por redirección (funciona en el navegador y en la app instalada; las ventanas emergentes de Google se quedan trabadas en el teléfono). */
 async function driveToken(interactive) {
   if (DRV.token && Date.now() < DRV.exp - 60000) return DRV.token;
-  await loadGis();
-  return new Promise((res, rej) => {
-    const tc = google.accounts.oauth2.initTokenClient({
-      client_id: S.settings.drive.clientId.trim(), scope: 'https://www.googleapis.com/auth/drive.file',
-      callback: (r) => { if (r.error) return rej(new Error(r.error_description || r.error)); DRV.token = r.access_token; DRV.exp = Date.now() + (+r.expires_in || 3600) * 1000; res(DRV.token); },
-      error_callback: (e) => rej(new Error((e && (e.message || e.type)) || 'Inicio de sesión cancelado')),
-    });
-    tc.requestAccessToken({ prompt: interactive ? (S.settings.drive.last ? '' : 'consent') : 'none' });
-  });
+  try { const j = JSON.parse(localStorage.getItem('ep_drv') || 'null'); if (j && j.t && Date.now() < j.exp - 60000) { DRV.token = j.t; DRV.exp = j.exp; return j.t; } } catch (e) { /* sin almacenamiento */ }
+  if (!interactive) throw new Error('Sin sesión de Google: toca «Subir respaldo ahora» en Ajustes.');
+  const st = 'ep' + Math.random().toString(36).slice(2, 10);
+  try { localStorage.setItem('ep_drv_state', st); localStorage.setItem('ep_drv_pending', '1'); } catch (e) { /* sin almacenamiento */ }
+  location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: S.settings.drive.clientId.trim(), redirect_uri: driveRedirect(), response_type: 'token', scope: 'https://www.googleapis.com/auth/drive.file', include_granted_scopes: 'true', state: st, prompt: S.settings.drive.last ? 'select_account' : 'consent' });
+  return new Promise(() => {}); // la página se va a Google y vuelve
+}
+/** Al volver de Google: guarda el permiso y sube el respaldo. */
+function driveReturn() {
+  const h = location.hash || ''; if (!/access_token=|error=/.test(h) || !/state=ep/.test(h)) return;
+  const q = new URLSearchParams(h.slice(1)); history.replaceState(null, '', location.pathname + location.search);
+  let st = ''; try { st = localStorage.getItem('ep_drv_state') || ''; } catch (e) { /* nada */ }
+  if (q.get('state') !== st) return;
+  if (q.get('error')) { UI.driveErr = 'Google respondió: ' + q.get('error'); return; }
+  DRV.token = q.get('access_token'); DRV.exp = Date.now() + (+q.get('expires_in') || 3600) * 1000;
+  try { localStorage.setItem('ep_drv', JSON.stringify({ t: DRV.token, exp: DRV.exp })); localStorage.removeItem('ep_drv_state'); } catch (e) { /* nada */ }
+  UI.driveBack = true;
 }
 async function driveApi(tok, url, opt = {}) {
   const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + tok, ...(opt.headers || {}) } });
@@ -428,7 +432,9 @@ function driveCard() {
     <div class="chk"><span class="t">Subir solo al terminar la ruta y una vez al día</span><label class="sw"><input type="checkbox" data-set="drive.auto"${D.auto ? ' checked' : ''}><i></i></label></div>
     <div class="mt-s" style="font-weight:700;color:${D.last ? COL.ok : COL.warn}">${D.last ? 'Última subida a Drive: ' + fmtDateTime(D.last) : 'Aún no has subido nada a Drive'}</div>
     ${UI.driveErr ? `<div class="mt-s" style="color:${COL.bad}">⚠️ ${esc(UI.driveErr)}</div>` : ''}
-    <div class="mt-s"></div>${driveOn() ? btn(D.last ? '☁️ Subir respaldo ahora' : '🔗 Conectar Google Drive y subir', 'driveNow') : muted('Escribe tu ID de cliente para activar el botón.')}</div>`;
+    ${muted('Dirección de retorno que debes registrar en Google (copia exacta): ' + esc(driveRedirect()))}
+    <div class="mt-s"></div>${driveOn() ? btn(D.last ? '☁️ Subir respaldo ahora' : '🔗 Conectar Google Drive y subir', 'driveNow') : muted('Escribe tu ID de cliente para activar el botón.')}
+    ${isApk() ? muted('En la app del teléfono, si Google no te deja iniciar sesión, usa el botón «Enviar / guardar en Drive» de abajo: elige Drive y listo.') : ''}</div>`;
 }
 async function autoSaveEnd() {
   try {
@@ -1132,7 +1138,7 @@ function msgTab() {
     <div class="mt-s"></div>${btn('💾 Guardar respaldo en el teléfono', 'backupJson')}<div class="mt-s"></div>${btn('📤 Enviar / guardar en Drive o WhatsApp', 'shareBackup', {}, 'ghost')}<div class="mt-s"></div>${btn('📊 Exportar a Excel (.xlsx)', 'exportXlsx', {}, 'ghost')}
     ${muted('El archivo .json es el respaldo completo (clientes, historial, fotos, logo) y se puede restaurar. El Excel es para consultar o imprimir: clientes, facturas y lecturas.', 'mt-s')}
     <div class="mt"></div><label class="btn ghost">♻️ Restaurar desde un respaldo (.json)<input type="file" accept=".json,application/json" hidden data-restore="1"></label></div>
-    <h2>🔒 Clave de acceso</h2><div class="card">${S.lock ? `<b style="color:${COL.ok}">● Clave activa</b>${muted('Bloquear la app después de salir por:', 'mt-s')}<div class="chips mt-s">${AUTO_OPTS.map(([v, l]) => chip(l, (S.lock.auto ?? 5) === v, 'setAutoLock', { v })).join('')}</div>${btn('🔒 Bloquear ahora', 'lockNow', {}, 'dark')}<div class="btns"><button class="btn sm ghost" data-act="openPinSetup">Cambiar clave</button><button class="btn sm ghost" data-act="openPinRemove">Quitar clave</button></div>` : `Pide una clave de 4 a 6 números cada vez que se abre la app, para que nadie más haga cambios.<div class="mt-s"></div>${btn('Crear clave', 'openPinSetup', {}, 'dark')}`}
+    <h2>🔒 Clave de acceso</h2><div class="card">${S.lock ? `<b style="color:${COL.ok}">● Clave activa</b>${muted('Bloquear la app después de salir por:', 'mt-s')}<div class="chips mt-s">${AUTO_OPTS.map(([v, l]) => chip(l, (S.lock.auto ?? 5) === v, 'setAutoLock', { v })).join('')}</div>${UI.bioOk ? `<div class="chk mt-s"><span class="t">Entrar con huella dactilar</span><label class="sw"><input type="checkbox" data-biotog="1"${S.lock.bio ? ' checked' : ''}><i></i></label></div>${muted('La clave sigue funcionando siempre como respaldo.')}` : ''}${btn('🔒 Bloquear ahora', 'lockNow', {}, 'dark')}<div class="btns"><button class="btn sm ghost" data-act="openPinSetup">Cambiar clave</button><button class="btn sm ghost" data-act="openPinRemove">Quitar clave</button></div>` : `Pide una clave de 4 a 6 números cada vez que se abre la app, para que nadie más haga cambios.<div class="mt-s"></div>${btn('Crear clave', 'openPinSetup', {}, 'dark')}`}
     ${muted('Es una protección sencilla contra curiosos: no cifra los datos. Mantén también el bloqueo de pantalla del teléfono.', 'mt-s')}</div>
     <h2>Sistema y sincronización</h2><div class="card"><b style="color:${online() ? COL.ok : COL.warn}">${online() ? '● En línea' : '● Modo offline'}</b>${muted(`${S.queue.length} cambio(s) pendientes · Última sincronización: ${S.lastSync ? fmtDateTime(S.lastSync) : 'nunca'}`)}
     <div class="row between mt"><span>Simular modo sin conexión (prueba)</span><label class="sw"><input type="checkbox" data-sim="1"${UI.simOffline ? ' checked' : ''}><i></i></label></div>
@@ -1449,11 +1455,11 @@ async function hashPin(pin, saltHex) {
   return toHex(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: fromHex(saltHex), iterations: 120000 }, key, 256)));
 }
 const AUTO_OPTS = [[1, '1 min'], [5, '5 min'], [15, '15 min'], [-1, 'Solo al abrir']];
-function lockNow() { if (!S.lock) return; UI.locked = true; UI.pin = ''; UI.pinErr = ''; UI.view = null; closeSheet(); render(); }
+function lockNow() { if (!S.lock) return; UI.bioTried = false; UI.locked = true; UI.pin = ''; UI.pinErr = ''; UI.view = null; closeSheet(); render(); }
 function lockHtml() {
   const L = S.lock, wait = Math.max(0, Math.ceil(((L.until || 0) - Date.now()) / 1000));
   const dots = Array.from({ length: L.len }, (_, i) => `<i class="${i < UI.pin.length ? 'on' : ''}"></i>`).join('');
-  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k) => (k === '' ? '<span></span>' : `<button type="button" class="pk" data-k="${k}"${wait ? ' disabled' : ''}>${k}</button>`)).join('');
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k) => (k === '' ? (S.lock.bio && UI.bioOk && !wait ? '<button type="button" class="pk bio" data-k="bio" aria-label="Huella">👆</button>' : '<span></span>') : `<button type="button" class="pk" data-k="${k}"${wait ? ' disabled' : ''}>${k}</button>`)).join('');
   return `<div class="lockscr"><img class="lk-logo" src="icons/icon-192.png" alt=""><h1>Elite Pool Service PR</h1><div class="muted">${wait ? 'Demasiados intentos' : 'Escribe tu clave'}</div>
     <div class="dots" id="lk_dots">${dots}</div><div class="lk-err" id="lk_err">${wait ? `Espera ${wait} s para volver a intentar.` : esc(UI.pinErr || '')}</div><div class="keypad">${keys}</div>
     <details class="lk-help"><summary>Olvidé mi clave</summary>La clave no se puede recuperar. Si tienes un respaldo (.json), borra los datos del sitio en Chrome (Configuración → Configuración de sitios → Todos los sitios → este sitio → Borrar y restablecer), abre la app y usa «Restaurar desde un respaldo».</details></div>`;
@@ -1461,12 +1467,14 @@ function lockHtml() {
 function lockRender() {
   const app = $('#app'); if (!app) return;
   app.innerHTML = lockHtml();
+  if (S.lock && S.lock.bio && UI.bioOk && !UI.bioTried && !(S.lock.until > Date.now())) { UI.bioTried = true; setTimeout(bioUnlock, 400); }
   clearInterval(UI.lockTimer); UI.lockTimer = null;
   if (S.lock && S.lock.until > Date.now()) UI.lockTimer = setInterval(() => { if (!UI.locked || S.lock.until <= Date.now()) { clearInterval(UI.lockTimer); UI.lockTimer = null; } if (UI.locked) lockRender(); }, 1000);
 }
 const lkDots = () => document.querySelectorAll('#lk_dots i').forEach((el, i) => el.classList.toggle('on', i < UI.pin.length));
 const lkErr = (t) => { const e = document.getElementById('lk_err'); if (e) e.textContent = t || ''; };
 function pinPress(k) {
+  if (k === 'bio') return bioUnlock();
   if (UI.checking || !S.lock || !UI.locked) return;
   if (S.lock.until > Date.now()) return;
   if (k === '⌫') UI.pin = UI.pin.slice(0, -1); else if (/^\d$/.test(k) && UI.pin.length < S.lock.len) UI.pin += k; else return;
@@ -1483,13 +1491,26 @@ function setupLockInput() {
   document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.keypad .pk')) e.preventDefault(); });
   document.addEventListener('keydown', (e) => { if (!UI.locked) return; if (e.key === 'Backspace') pinPress('⌫'); else if (/^\d$/.test(e.key)) pinPress(e.key); });
 }
+function unlockApp() {
+  const L = S.lock; if (L) { L.fails = 0; L.until = 0; }
+  UI.locked = false; UI.pin = ''; UI.pinErr = ''; UI.bioTried = false; clearInterval(UI.lockTimer); UI.lockTimer = null; persist(); render();
+}
+/** Huella dactilar (solo en la app del teléfono). La clave siempre sigue funcionando. */
+async function bioUnlock() {
+  if (!UI.locked || !S.lock || !S.lock.bio || !window.EP_NATIVE || !EP_NATIVE.bioAuth || UI.checking) return;
+  UI.checking = true;
+  let ok = false;
+  try { ok = await EP_NATIVE.bioAuth(); } catch (e) { ok = false; }
+  UI.checking = false;
+  if (ok) unlockApp(); else lkErr('Usa tu clave');
+}
 async function tryPin() {
   const L = S.lock; if (!L || UI.checking) return;
   UI.checking = true;
   const dotsEl = document.getElementById('lk_dots'); if (dotsEl) dotsEl.classList.add('chk');
   const okp = (await hashPin(UI.pin, L.salt)) === L.hash;
   UI.checking = false;
-  if (okp) { L.fails = 0; L.until = 0; UI.locked = false; UI.pin = ''; UI.pinErr = ''; clearInterval(UI.lockTimer); UI.lockTimer = null; persist(); render(); return; }
+  if (okp) { unlockApp(); return; }
   L.fails = (L.fails || 0) + 1; UI.pin = '';
   if (L.fails % 5 === 0) { L.until = Date.now() + Math.min(900, 30 * 2 ** (L.fails / 5 - 1)) * 1000; UI.pinErr = ''; }
   else UI.pinErr = `Clave incorrecta (${5 - (L.fails % 5)} intento(s) antes de esperar)`;
@@ -1675,7 +1696,7 @@ const A = {
     if (!/^\d{4,6}$/.test(a)) return toast('La clave debe tener de 4 a 6 números');
     if (a !== v('lk_b')) return toast('Las dos claves no coinciden');
     const salt = toHex(crypto.getRandomValues(new Uint8Array(16)));
-    S.lock = { salt, hash: await hashPin(a, salt), len: a.length, auto: S.lock ? S.lock.auto : 5, fails: 0, until: 0 };
+    S.lock = { salt, hash: await hashPin(a, salt), len: a.length, auto: S.lock ? S.lock.auto : 5, bio: S.lock ? !!S.lock.bio : false, fails: 0, until: 0 };
     persist(); closeSheet(); render(); toast('Clave guardada');
   },
   useGps: async () => {
@@ -2138,7 +2159,11 @@ async function onChange(e) {
   if (t.dataset.expfile && t.files && t.files[0]) { const f = t.files[0]; t.value = ''; return scanReceipt(f); }
   if (t.dataset.xlt) { const it = UI.xd.items[+t.dataset.xlt]; it.type = t.value; it.cat = EXP_TYPE_CAT[t.value] || 'Otros'; it.man = true; return; }
   if (t.dataset.xf === 'method') { UI.xd.method = t.value; return; }
-  if (t.dataset.phos) {
+  if (t.dataset.biotog) {
+    if (t.checked) { let ok = false; try { ok = await EP_NATIVE.bioAuth(); } catch (e) { ok = false; } if (!ok) { t.checked = false; return toast('No se pudo verificar la huella'); } S.lock.bio = true; toast('Huella activada'); }
+    else { S.lock.bio = false; toast('Huella desactivada'); }
+    persist(); render();
+  } else if (t.dataset.phos) {
     const st = find('stops', t.dataset.phos), v = t.value.trim() === '' ? null : toNum(t.value);
     upsert('stops', { ...st, phos: { ...(st.phos || {}), [t.dataset.wb]: v } });
   } else if (t.dataset.chkgroup) {
@@ -2218,6 +2243,9 @@ async function boot() {
   document.addEventListener('input', onInput);
   document.addEventListener('change', onChange);
   window.addEventListener('online', () => { render(); maybeSync(); });
+  driveReturn();
+  if (window.EP_NATIVE && EP_NATIVE.bioAvailable) EP_NATIVE.bioAvailable().then((v) => { UI.bioOk = !!v; if (UI.locked) lockRender(); }).catch(() => {});
+  if (UI.driveBack) { UI.driveBack = false; UI.view = null; UI.tab = 'msg'; UI.setTab = 'respaldo'; setTimeout(async () => { for (let i = 0; i < 25 && !(S.db && S.settings && S.settings.drive); i++) await new Promise((r) => setTimeout(r, 200)); toast('Conectado. Subiendo respaldo a Drive…'); const ok = await driveUpload(false); toast(ok ? '☁️ Respaldo subido a Google Drive' : 'No se pudo subir a Drive'); render(); }, 800); }
   setTimeout(() => { const D = S.settings && S.settings.drive; if (D && D.auto && driveOn() && (!D.last || Date.now() - new Date(D.last).getTime() > 20 * 36e5)) driveAuto(); }, 9000);
   window.addEventListener('offline', render);
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); UI.installEvt = e; render(); });
