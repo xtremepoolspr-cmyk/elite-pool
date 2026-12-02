@@ -111,7 +111,8 @@ a{color:var(--water);font-weight:600;text-decoration:none}
 .lk-err{min-height:20px;font-size:13px;color:#ffd0d0;margin-bottom:12px}
 .keypad{display:grid;grid-template-columns:repeat(3,78px);gap:16px}
 .keypad .pk{height:78px;border-radius:50%;background:rgba(255,255,255,.14);color:#fff;font-size:30px;font-weight:500;border:1px solid rgba(255,255,255,.18);-webkit-tap-highlight-color:transparent;transition:background .08s,transform .08s}
-.keypad .pk.press,.keypad .pk:active{background:rgba(255,255,255,.38);transform:scale(.94)}.keypad .pk[disabled]{opacity:.3}
+.keypad .pk.press,.keypad .pk:active{background:rgba(255,255,255,.38);transform:scale(.94)}.keypad .pk.bio{font-size:28px;background:rgba(255,255,255,.08)}
+.keypad .pk[disabled]{opacity:.3}
 .lk-help{margin-top:22px;font-size:12px;color:#bcd7f0;max-width:320px}.lk-help summary{cursor:pointer}
 
 /* calendario de fechas específicas */
