@@ -1,7 +1,7 @@
 /* Elite Pool Service PR — PWA (sin dependencias). Estado local en IndexedDB, funciona offline. */
 'use strict';
 
-const APP_VERSION = 'v63 · Huella, fosfato, productos, Drive';
+const APP_VERSION = 'v65 · Fotos en la factura';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -957,6 +957,7 @@ function invoiceView(id) {
     <h2>Métodos de pago aceptados</h2>${muted('Toca varios para ofrecerlos todos en la misma factura. El primero que marques es el principal.')}<div class="chips mt-s">${[['ATH_MOVIL', 'ATH Business'], ['ATH_PERSONAL', 'ATH Personal'], ['PAYPAL', 'PayPal'], ['ZELLE', 'Zelle'], ['CHECK', 'Cheque'], ['CASH', 'Efectivo'], ['CARD', 'Tarjeta'], ['STRIPE', 'Stripe'], ['TRANSFER', 'Transf.']].map(([k, l]) => chip(l, invMethods(inv).includes(k), 'togPayment', { id: inv.id, v: k })).join('')}</div>
     <div class="card mt" style="background:#f0f9ff;border-color:${COL.water}">${invMethods(inv).map((m) => `<div class="mt-s"><b>${esc(PAYMENT_LABEL[m] || m)}</b>${m === 'ATH_MOVIL' && athUrl(S.settings) ? `<div><a href="${esc(athUrl(S.settings))}" target="_blank" rel="noopener" style="word-break:break-all">${esc(athUrl(S.settings))}</a></div>` : ''}<div>${esc(paymentInstructions(m, S.settings))}</div></div>`).join('')}</div>
     <div class="mt"></div>${btn('🎨 Personalizar factura y logo', 'openPdfSettings', {}, 'ghost')}
+    ${invPhotos(inv, S.db).length ? `<div class="chk mt"><span class="t">📷 Añadir fotos de las visitas (${invPhotos(inv, S.db).length})</span><label class="sw"><input type="checkbox" data-invphotos="${inv.id}"${inv.with_photos ? ' checked' : ''}><i></i></label></div>` : ''}
     ${inv.status === 'DRAFT' ? btn('Eliminar borrador', 'delDraft', { id: inv.id }, 'sm danger') : ''}`;
   const footer = btn('📤 Enviar factura (preferencia del cliente)', 'sendInvoice', { id: inv.id }) + btn('✏️ Cambiar número de factura', 'renumInvoice', { id: inv.id }, 'sm ghost') + (inv.status !== 'PAID' && !inv.carried_to ? btn('💵 Registrar pago / abono', 'payInvoice', { id: inv.id }, 'ok') + btn('✓ Marcar como pagada (todo)', 'markPaid', { id: inv.id }, 'ghost') : '');
   return { title: `Factura ${invNumber(inv, S.db)}`, body: h, footer };
@@ -1168,7 +1169,7 @@ function openDispatch(clientId, kind, doc, opts = {}) {
   renderDispatch();
   execDispatch(0); // misma pulsación del usuario: necesario para abrir WhatsApp / compartir
 }
-const dispActions = () => planDispatch(UI.dispatch.channel, UI.dispatch.forceFormat || UI.dispatch.format);
+const dispActions = () => planDispatch(UI.dispatch.channel, UI.dispatch.forceFormat || UI.dispatch.format, !!(UI.dispatch.doc.photos && UI.dispatch.doc.photos.length));
 async function execDispatch(i) {
   const D = UI.dispatch, a = D && dispActions()[i];
   if (!a) return;
@@ -2155,6 +2156,7 @@ function onInput(e) {
 }
 async function onChange(e) {
   const t = e.target;
+  if (t.dataset.invphotos) { const iv = find('invoices', t.dataset.invphotos); if (iv) upsert('invoices', { ...iv, with_photos: t.checked }); return; }
   if (t.dataset.qwhy) { UI.qd.why = t.checked; return; }
   if (t.dataset.expfile && t.files && t.files[0]) { const f = t.files[0]; t.value = ''; return scanReceipt(f); }
   if (t.dataset.xlt) { const it = UI.xd.items[+t.dataset.xlt]; it.type = t.value; it.cat = EXP_TYPE_CAT[t.value] || 'Otros'; it.man = true; return; }

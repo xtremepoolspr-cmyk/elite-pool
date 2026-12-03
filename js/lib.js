@@ -1112,7 +1112,7 @@ function buildStopDoc(db, stopId, cfgIn) {
   text += `\n${cfg.report.footerText || ''}`;
   const meta = [['Fecha', date]];
   return {
-    title: `Informe de servicio — ${client.name} (${date})`, text, lines: L,
+    title: `Informe de servicio — ${client.name} (${date})`, text, lines: L, photos,
     fileName: `informe-${client.name.replace(/\W+/g, '-')}.pdf`,
     opts: { header: pdfHeader(cfg, 'report', 'INFORME DE SERVICIO', meta), footer: o.footer ? o.footerText : '' },
   };
@@ -1124,6 +1124,12 @@ const INV_LAYOUTS = [
   ['plain', 'Limpia', 'Sin cajas de color: líneas finas y totales sencillos. Ahorra tinta.'],
   ['side', 'Pago y totales', 'Datos de pago a la izquierda y totales a la derecha, al final.'],
 ];
+/** Fotos de las visitas incluidas en la factura (máx. 12). */
+function invPhotos(inv, db) {
+  if (!db || !inv) return [];
+  const ids = new Set(db.stops.filter((x) => x.invoice_id === inv.id).map((x) => x.id));
+  return db.photos.filter((p) => p.owner_type === 'STOP' && ids.has(p.owner_id) && p.uri).sort((a, b) => String(a.taken_at).localeCompare(String(b.taken_at))).slice(0, 12);
+}
 function buildInvoiceDoc(client, inv, cfgIn, db) {
   const cfg = cfgIn || mergeSettings(null), o = cfg.invoice, th = docTheme(cfg);
   const today = todayISO(), st = effectiveStatus(inv, today), num = invNumber(inv, db);
@@ -1228,9 +1234,15 @@ function buildInvoiceDoc(client, inv, cfgIn, db) {
     if (o.dates) { meta.push(['Emisión', issueTxt], ['Vence', fmtDate(inv.due_date)]); if (tl) meta.push(['Condiciones', tl]); }
     meta.push(['Estado', STATUS_LABEL[st]], ['Periodo', inv.period]);
   }
+  const photos = invPhotos(inv, db);
+  if (inv.with_photos && photos.length) {
+    text += `\n\n📷 ${photos.length} foto(s) de evidencia de las visitas.`;
+    L.push({ space: 10 }, { bar: 'Evidencia fotográfica', keep: 190 });
+    for (let i = 0; i < photos.length; i += 2) L.push({ imgRow: photos.slice(i, i + 2).map((p) => ({ img: { data: p.uri, w: p.w, h: p.h }, cap: `${p.kind === 'BEFORE' ? 'ANTES' : 'DESPUÉS'} · ${fmtDate((p.taken_at || '').slice(0, 10))}` })) });
+  }
   const stamp = o.stamp && (st === 'PAID' ? { text: 'PAGADA', color: LC.ok } : st === 'OVERDUE' ? { text: 'VENCIDA', color: LC.bad } : null);
   return {
-    title: `Factura ${inv.period} — ${cfg.biz.name}`, text, lines: L,
+    title: `Factura ${inv.period} — ${cfg.biz.name}`, text, lines: L, photos: inv.with_photos ? photos : [],
     fileName: `factura-${inv.period}-${client.name.replace(/\W+/g, '-')}.pdf`,
     opts: { header: (() => { const h = pdfHeader(cfg, 'invoice', 'FACTURA', meta); if (rec && o.clientInfo) h.billTo = [client.name, ...cinfo]; return h; })(), hdrStyle: rec ? 'split' : undefined, footer: o.footer ? o.footerText : '', stamp, theme: th },
   };
@@ -1460,10 +1472,10 @@ function buildBroadcastDoc(client, body, subject, cfgIn) {
 }
 
 /* ---------- envío híbrido ---------- */
-function planDispatch(channel, format) {
+function planDispatch(channel, format, hasPhotos) {
   const out = [];
   if (channel === 'WHATSAPP' || channel === 'BOTH') {
-    if (format === 'TEXT' || format === 'BOTH') out.push({ id: 'wa-text', channel: 'WHATSAPP', format: 'TEXT', label: 'WhatsApp · Texto' });
+    if (format === 'TEXT' || format === 'BOTH') out.push({ id: 'wa-text', channel: 'WHATSAPP', format: 'TEXT', label: hasPhotos ? 'WhatsApp · Texto + fotos' : 'WhatsApp · Texto' });
     if (format === 'PDF' || format === 'BOTH') out.push({ id: 'wa-pdf', channel: 'WHATSAPP', format: 'PDF', label: 'WhatsApp · PDF' });
   }
   if (channel === 'EMAIL' || channel === 'BOTH') {
@@ -1498,10 +1510,31 @@ async function sharePdf(doc, shortText) {
   return 'downloaded';
 }
 
+/** Comparte las fotos reales + el texto del informe con la hoja de compartir (WhatsApp, etc.). Devuelve null si no se puede. */
+async function sharePhotos(doc, client) {
+  try {
+    const files = [];
+    for (let i = 0; i < doc.photos.length; i++) {
+      const p = doc.photos[i], b = await (await fetch(p.uri)).blob();
+      files.push(new File([b], `${p.kind === 'BEFORE' ? 'antes' : 'despues'}-${i + 1}.jpg`, { type: b.type || 'image/jpeg' }));
+    }
+    if (!files.length || !navigator.canShare({ files })) return null;
+    await navigator.share({ files, title: doc.title, text: doc.text });
+    return 'shared';
+  } catch (e) {
+    if (e && e.name === 'AbortError') return 'cancelled';
+    return null;
+  }
+}
+
 /** Ejecuta UNA acción de envío. Debe llamarse dentro de un toque del usuario. */
 async function runAction(a, client, doc) {
   if (a.channel === 'WHATSAPP') {
     if (!digits(client.phone)) throw new Error('El cliente no tiene teléfono guardado.');
+    if (a.format === 'TEXT' && doc.photos && doc.photos.length && navigator.canShare) {
+      const r = await sharePhotos(doc, client);
+      if (r) return r;
+    }
     if (a.format === 'TEXT') { window.open(waLink(client.phone, doc.text), '_blank'); return 'opened'; }
     return sharePdf(doc, `Para ${client.name}`);
   }
@@ -1659,4 +1692,4 @@ async function processPhoto(file, kind, coords) {
   return { uri: cv.toDataURL('image/jpeg', 0.72), w, h };
 }
 
-if (typeof module !== 'undefined') module.exports = { isPoolClient, phosLevel, ISSUE_HELP, APPROVAL_TXT, buildChecklist, groupToItems, SUPER_REASONS, invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };
+if (typeof module !== 'undefined') module.exports = { invPhotos, sharePhotos, isPoolClient, phosLevel, ISSUE_HELP, APPROVAL_TXT, buildChecklist, groupToItems, SUPER_REASONS, invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };
