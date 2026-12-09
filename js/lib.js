@@ -83,6 +83,37 @@ const CHEM_CATS = [
   { k: 'ph_down', l: 'Para BAJAR el pH y la alcalinidad', list: PH_DOWN },
   { k: 'calcium', l: 'Para SUBIR la dureza de calcio', list: CALCIUM_UP },
 ];
+/** Frecuencia de una propiedad: 'W1' cada semana (por defecto), 'N2'/'N3'/'N4' cada N semanas, 'MW' semanas del mes (p.freq_weeks: 1-4, 5 = última). */
+const FREQS = [['W1', 'Cada semana'], ['N2', 'Cada 2 semanas (bisemanal)'], ['N3', 'Cada 3 semanas'], ['N4', 'Cada 4 semanas'], ['MW', 'Semanas del mes (quincenal, mensual…)']];
+const utcMs = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10));
+function freqOk(p, iso) {
+  const f = p && p.freq;
+  if (!f || f === 'W1') return true;
+  if (f[0] === 'N') {
+    const n = +f.slice(1) || 1, a = p.freq_from; if (!a) return true;
+    const mon = (x) => utcMs(x) - ((new Date(utcMs(x)).getUTCDay() + 6) % 7) * 864e5;
+    const w = Math.round((mon(iso) - mon(a)) / (7 * 864e5));
+    return ((w % n) + n) % n === 0;
+  }
+  if (f === 'MW') {
+    const day = +iso.slice(8), dim = new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7), 0)).getUTCDate(), set = (p.freq_weeks && p.freq_weeks.length ? p.freq_weeks : [1]);
+    return set.includes(Math.ceil(day / 7)) || (day + 7 > dim && set.includes(5));
+  }
+  return true;
+}
+/** Visitas por mes por cada día de la semana marcado (para estimar la cuota mensual). */
+function freqPerMonth(p) {
+  const f = p && p.freq;
+  if (!f || f === 'W1') return 4;
+  if (f[0] === 'N') return 4 / (+f.slice(1) || 1);
+  return Math.max(1, ((p.freq_weeks && p.freq_weeks.length) || 1));
+}
+const freqLabel = (p) => {
+  const f = p && p.freq; if (!f || f === 'W1') return '';
+  if (f[0] === 'N') return `cada ${f.slice(1)} semanas`;
+  const w = (p.freq_weeks && p.freq_weeks.length ? p.freq_weeks : [1]).slice().sort().map((x) => (x === 5 ? 'última' : x + '.ª'));
+  return `semana ${w.join(' y ')} del mes`;
+};
 const DEFAULT_CHEM = { sanitizer: 'LIQ125', ph_down: 'MURIATIC', calcium: 'CACL77' };
 const DEFAULT_TARGETS = { free_chlorine: 3, ph: 7.4, alkalinity: 90, cyanuric_acid: 40, calcium_hardness: 300, salt: 3200 };
 const chemPrefs = (...layers) => { const o = { ...DEFAULT_CHEM }; layers.forEach((l) => l && Object.keys(l).forEach((k) => { if (l[k] && (CHEM_CATS.find((c) => c.k === k) || {}).list && CHEM_CATS.find((c) => c.k === k).list[l[k]]) o[k] = l[k]; })); return o; };
@@ -345,7 +376,7 @@ const DEFAULT_SETTINGS = {
   receipt: { ask: true, msg: 'Gracias por su pago.' },
   auto: { invoices: true, last: '' },
   notify: { on: false, time: '05:00' },
-  drive: { clientId: '', auto: true, last: '', folderId: '' },
+  drive: { clientId: '', auto: true, last: '', folderId: '', photos: true, photosLast: '' },
   mileage: { extraMi: '', rate: '' },
   jobTypes: [],
   taskLib: [
@@ -1692,4 +1723,4 @@ async function processPhoto(file, kind, coords) {
   return { uri: cv.toDataURL('image/jpeg', 0.72), w, h };
 }
 
-if (typeof module !== 'undefined') module.exports = { invPhotos, sharePhotos, isPoolClient, phosLevel, ISSUE_HELP, APPROVAL_TXT, buildChecklist, groupToItems, SUPER_REASONS, invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };
+if (typeof module !== 'undefined') module.exports = { FREQS, freqOk, freqPerMonth, freqLabel, invPhotos, sharePhotos, isPoolClient, phosLevel, ISSUE_HELP, APPROVAL_TXT, buildChecklist, groupToItems, SUPER_REASONS, invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };

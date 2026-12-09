@@ -1,7 +1,7 @@
 /* Elite Pool Service PR — PWA (sin dependencias). Estado local en IndexedDB, funciona offline. */
 'use strict';
 
-const APP_VERSION = 'v65 · Fotos en la factura';
+const APP_VERSION = 'v66 · Frecuencia y fotos en Drive';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -50,7 +50,7 @@ function upsert(table, row) {
   const list = S.db[table], i = list.findIndex((r) => r.id === row.id);
   const prev = i >= 0 ? list[i] : null;
   if (i >= 0) list[i] = row; else list.push(row);
-  if (table === 'properties' && prev && JSON.stringify([prev.service_days, prev.dates]) !== JSON.stringify([row.service_days, row.dates])) setTimeout(() => syncRoutes(row), 0);
+  if (table === 'properties' && prev && JSON.stringify([prev.service_days, prev.dates, prev.freq, prev.freq_from, prev.freq_weeks]) !== JSON.stringify([row.service_days, row.dates, row.freq, row.freq_from, row.freq_weeks])) setTimeout(() => syncRoutes(row), 0);
   enqueue({ table, op: 'upsert', rowId: row.id, payload: table === 'photos' ? { ...row, uri: '[local]' } : (table === 'properties' && row.photo ? { ...row, photo: { ...row.photo, uri: '[local]' } } : row) });
   changed();
 }
@@ -163,7 +163,7 @@ function migrateDb(db) {
   return db;
 }
 
-const isSched = (p, iso) => (p.service_days || []).includes(dow(iso)) || (p.dates || []).some((x) => x.d === iso);
+const isSched = (p, iso) => ((p.service_days || []).includes(dow(iso)) && freqOk(p, iso)) || (p.dates || []).some((x) => x.d === iso);
 /** Si cambias los días de una propiedad, quita sus paradas PENDIENTES (hoy o futuras) de las rutas de días que ya no le tocan.
  *  No toca paradas hechas, en progreso, ni las que moviste/añadiste a mano (manual). */
 function syncRoutes(p) {
@@ -318,7 +318,7 @@ function initMap() {
 }
 
 function pausedNote(date) {
-  const ps = activeProps().filter((p) => (p.service_days || []).includes(dow(date)) || (p.dates || []).some((x) => x.d === date)).filter((p) => isPaused(p, date));
+  const ps = activeProps().filter((p) => isSched(p, date)).filter((p) => isPaused(p, date));
   return ps.length ? muted('⏸ En pausa ese día: ' + esc(ps.map((p) => clientName(p.client_id) + ' — ' + p.address).join(' · ')), 'mt-s') : '';
 }
 
@@ -419,16 +419,58 @@ async function driveUpload(interactive) {
     return true;
   } catch (e) { UI.driveErr = e.message || String(e); return false; } finally { DRV.busy = false; }
 }
+
+/* ---------- Fotos en Drive: «Elite Pool Fotos» / Cliente / AAAA-MM-DD ---------- */
+const driveQ = (v) => String(v).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+async function driveSub(tok, name, parent, cache) {
+  const key = (parent || 'root') + '/' + name; if (cache[key]) return cache[key];
+  const q = encodeURIComponent(`name='${driveQ(name)}' and mimeType='application/vnd.google-apps.folder' and trashed=false${parent ? ` and '${parent}' in parents` : ''}`);
+  const l = await driveApi(tok, `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)`);
+  let id = l.files && l.files[0] && l.files[0].id;
+  if (!id) id = (await driveApi(tok, 'https://www.googleapis.com/drive/v3/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', ...(parent ? { parents: [parent] } : {}) }) })).id;
+  return (cache[key] = id);
+}
+/** Fotos de paradas aún no subidas, con su cliente y fecha. */
+function pendingDrivePhotos() {
+  const stops = new Map(T('stops').map((x) => [x.id, x])), routes = new Map(T('routes').map((x) => [x.id, x]));
+  return T('photos').filter((ph) => !ph.drive && ph.uri && ph.owner_type === 'STOP' && stops.has(ph.owner_id)).map((ph) => {
+    const st = stops.get(ph.owner_id), pr = find('properties', st.property_id), r = routes.get(st.route_id);
+    return { ph, client: pr ? clientName(pr.client_id) : 'Sin cliente', addr: pr ? pr.address : '', date: (r && r.date) || (ph.taken_at || todayISO()).slice(0, 10) };
+  });
+}
+async function driveUploadPhotos(interactive) {
+  if (!driveOn() || DRV.busy) return 0;
+  const list = pendingDrivePhotos(); if (!list.length) return 0;
+  DRV.busy = true; let n = 0;
+  try {
+    const tok = await driveToken(interactive), cache = {};
+    const root = await driveSub(tok, 'Elite Pool Fotos', null, cache);
+    for (const it of list) {
+      const cf = await driveSub(tok, it.client.replace(/[\/\\]/g, '-'), root, cache), df = await driveSub(tok, it.date, cf, cache);
+      const blob = await (await fetch(it.ph.uri)).blob(), bd = 'epp' + Date.now() + n;
+      const name = `${it.ph.kind === 'BEFORE' ? 'antes' : 'despues'}-${(it.ph.taken_at || '').slice(11, 16).replace(':', '') || n}-${it.ph.id}.jpg`;
+      const meta = { name, parents: [df], description: `${it.client} · ${it.addr} · ${it.date}` };
+      const head = new Blob([`--${bd}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${bd}\r\nContent-Type: ${blob.type || 'image/jpeg'}\r\n\r\n`]), tail = new Blob([`\r\n--${bd}--`]);
+      await driveApi(tok, 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${bd}` }, body: new Blob([head, blob, tail]) });
+      it.ph.drive = 1; n++;
+      if (n % 5 === 0) persist();
+    }
+    return n;
+  } catch (e) { UI.driveErr = e.message || String(e); return n; } finally { if (n) { S.settings.drive.photosLast = new Date().toISOString(); persist(); } DRV.busy = false; }
+}
 /** Subida sin molestar: solo si hay sesión de Google activa; si no, queda para hacerla a mano. */
 async function driveAuto() {
   if (!driveOn() || !S.settings.drive.auto || !navigator.onLine) return;
   const ok = await driveUpload(false);
   if (ok) toast('☁️ Respaldo subido a Google Drive');
+  if (ok && S.settings.drive.photos !== false) { const n = await driveUploadPhotos(false); if (n) toast(`📷 ${n} foto(s) subidas a Drive por cliente y fecha`); }
 }
 function driveCard() {
   const D = S.settings.drive;
   return `<h2>☁️ Respaldo en Google Drive</h2><div class="card">${muted('Sube tu respaldo completo (clientes, historial y fotos) a una carpeta «Elite Pool Respaldos» en tu Google Drive. La app solo puede ver esa carpeta.')}
     ${fld('ID de cliente de Google (se crea una sola vez; te guío)', `<input data-setv="drive.clientId" value="${esc(D.clientId)}" placeholder="xxxx.apps.googleusercontent.com" autocapitalize="off">`)}
+    <div class="chk"><span class="t">Subir también las fotos, en carpetas por cliente y fecha</span><label class="sw"><input type="checkbox" data-set="drive.photos"${D.photos !== false ? ' checked' : ''}><i></i></label></div>
+    ${D.photos !== false ? `${muted('Carpeta «Elite Pool Fotos» → cliente → fecha de la visita. Fotos pendientes de subir: ' + pendingDrivePhotos().length)}${D.photosLast ? muted('Última subida de fotos: ' + fmtDateTime(D.photosLast)) : ''}${pendingDrivePhotos().length && driveOn() ? btn('📷 Subir fotos ahora', 'drivePhotosNow', {}, 'sm ghost') : ''}` : ''}
     <div class="chk"><span class="t">Subir solo al terminar la ruta y una vez al día</span><label class="sw"><input type="checkbox" data-set="drive.auto"${D.auto ? ' checked' : ''}><i></i></label></div>
     <div class="mt-s" style="font-weight:700;color:${D.last ? COL.ok : COL.warn}">${D.last ? 'Última subida a Drive: ' + fmtDateTime(D.last) : 'Aún no has subido nada a Drive'}</div>
     ${UI.driveErr ? `<div class="mt-s" style="color:${COL.bad}">⚠️ ${esc(UI.driveErr)}</div>` : ''}
@@ -624,6 +666,9 @@ function clientView(id) {
   T('properties').filter((p) => p.client_id === c.id).forEach((p) => {
     h += `<div class="card"><b>${esc(p.address)}</b>${muted(esc(p.municipality) + ' · Portón: ' + esc(p.gate_code || 'sin código'))}${muted('💵 ' + propFeeLabel(p, c))}${muted('🧪 ' + SANITIZERS[chemPrefs(S.settings.chem, p.chem).sanitizer].name)}${p.access_notes ? muted(esc(p.access_notes)) : ''}
       <div class="mt-s"><b style="font-size:13px">Días de servicio de esta propiedad</b><div class="chips mt-s">${DAYS.map((n, i) => chip(DAYS_S[i], (p.service_days || []).includes(i), 'togglePropDay', { id: p.id, d: i })).join('')}</div></div>
+      <div class="mt-s"><b style="font-size:13px">Frecuencia</b><select data-freq="${p.id}" class="mt-s">${FREQS.map(([k, l]) => `<option value="${k}"${(p.freq || 'W1') === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
+        ${(p.freq || '')[0] === 'N' ? `<div class="fld mt-s"><label>Primera semana de servicio (cualquier día de esa semana)</label><input type="date" data-freqfrom="${p.id}" value="${esc(p.freq_from || '')}"></div>` : ''}
+        ${p.freq === 'MW' ? `<div class="chips mt-s">${[[1, '1.ª'], [2, '2.ª'], [3, '3.ª'], [4, '4.ª'], [5, 'Última']].map(([n, l]) => chip(l, (p.freq_weeks || [1]).includes(n), 'toggleFreqWeek', { id: p.id, w: n })).join('')}</div>${muted('Elige las semanas del mes en que toca. Ej.: 1.ª y 3.ª = quincenal; solo 1.ª = mensual. Se usan los días de la semana marcados arriba.')}` : ''}</div>
       <div class="mt-s">${btn('📅 Airbnb / fechas específicas' + ((p.dates || []).length ? ` (${(p.dates || []).length})` : ''), 'openCal', { id: p.id }, 'sm ghost')}${(p.dates || []).filter((x) => x.d >= todayISO()).length ? muted('Próximas: ' + esc((p.dates || []).filter((x) => x.d >= todayISO()).slice(0, 4).map((x) => fmtDate(x.d).replace(/ \d{4}$/, '') + (x.t ? ' ' + fmtHM(x.t) : '')).join(' · ')) + ((p.dates || []).filter((x) => x.d >= todayISO()).length > 4 ? ' …' : ''), 'mt-s') : ''}</div>
       ${pauseActive(p.pause) ? `<div class="mt-s"><b style="color:${COL.warn}">${esc(pauseLabel(p.pause))}</b></div>` : ''}
       <div class="mt-s">${btn(pauseActive(p.pause) ? '⏸ Editar pausa' : '⏸ Pausar', 'pauseSheet', { t: 'p', id: p.id }, 'sm ghost')}</div>
@@ -1343,9 +1388,9 @@ function tierHint(p, c) {
   const gal = T('waterBodies').filter((w) => w.property_id === p.id).reduce((s, w) => s + (+w.gallons || 0), 0); if (!gal) return '';
   const per = tierPrice(gal, S.settings.tiers), g = gal.toLocaleString('es-PR');
   if (per == null) return muted(`💧 ${g} galones: pasa del último rango de tu tabla, cotízala aparte.`, 'mt-s');
-  const monthly = c.fee_type === 'PER_SERVICE' ? per : Math.round(per * (p.service_days || []).length * 4 || per * 4), val = c.fee_type === 'PER_SERVICE' ? per : monthly;
+  const monthly = c.fee_type === 'PER_SERVICE' ? per : Math.round(per * Math.max(1, (p.service_days || []).length) * freqPerMonth(p)), val = c.fee_type === 'PER_SERVICE' ? per : monthly;
   const cur = p.fee != null && p.fee !== '' ? +p.fee : null;
-  const txt = c.fee_type === 'PER_SERVICE' ? `${money(per)} por servicio` : `${money(per)} por servicio → ${money(monthly)}/mes (${Math.max(1, (p.service_days || []).length) * 4} visitas)`;
+  const txt = c.fee_type === 'PER_SERVICE' ? `${money(per)} por servicio` : `${money(per)} por servicio → ${money(monthly)}/mes (${Math.round(Math.max(1, (p.service_days || []).length) * freqPerMonth(p))} visitas)`;
   return `<div class="mt-s">${muted(`💧 ${g} galones: sugerido ${txt}`)}${cur === val ? muted('✓ Ya usa el precio de la tabla') : btn('Aplicar ' + money(val), 'applyTier', { id: p.id, v: val }, 'sm ghost')}</div>`;
 }
 function openCatalog() { UI.cat = true; openSheet('📋 Catálogo de servicios', '<div id="catbox"></div>'); renderCat(); }
@@ -1542,7 +1587,7 @@ function setupAutoLock() {
 const MONTHS = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 const fmtHM = (t) => { if (!t) return ''; const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}:${pad2(m)} ${h < 12 ? 'a. m.' : 'p. m.'}`; };
 const dateEntry = (p, iso) => (p.dates || []).find((x) => x.d === iso);
-const propDaysText = (p) => { const w = (p.service_days || []).length ? daysText(p) : '', n = (p.dates || []).filter((x) => x.d >= todayISO()).length; return [w, n ? `${n} fecha(s) específicas` : ''].filter(Boolean).join(' · ') || 'sin días asignados'; };
+const propDaysText = (p) => { const w = (p.service_days || []).length ? daysText(p) + (freqLabel(p) ? ' · ' + freqLabel(p) : '') : '', n = (p.dates || []).filter((x) => x.d >= todayISO()).length; return [w, n ? `${n} fecha(s) específicas` : ''].filter(Boolean).join(' · ') || 'sin días asignados'; };
 function calHtml() {
   const C = UI.cal, p = C && find('properties', C.pid); if (!p) return '';
   const iso = (d) => `${C.y}-${pad2(C.m + 1)}-${pad2(d)}`, dim = new Date(C.y, C.m + 1, 0).getDate(), lead = new Date(C.y, C.m, 1).getDay(), today = todayISO();
@@ -1785,7 +1830,8 @@ const A = {
     toast(r === 'ok' ? 'En unos 5 segundos llega el aviso de prueba' : 'Permiso de notificaciones denegado');
   },
   syncNow,
-  driveNow: async () => { UI.driveErr = ''; toast('Conectando con Google…'); const ok = await driveUpload(true); toast(ok ? '☁️ Respaldo subido a Google Drive' : 'No se pudo subir a Drive'); render(); },
+  drivePhotosNow: async () => { UI.driveErr = ''; toast('Subiendo fotos…'); const n = await driveUploadPhotos(true); toast(n ? `📷 ${n} foto(s) subidas a Drive` : (UI.driveErr ? 'No se pudo subir' : 'No hay fotos pendientes')); render(); },
+  driveNow: async () => { UI.driveErr = ''; toast('Conectando con Google…'); const ok = await driveUpload(true); toast(ok ? '☁️ Respaldo subido a Google Drive' : 'No se pudo subir a Drive'); if (ok && S.settings.drive.photos !== false) { const n = await driveUploadPhotos(true); if (n) toast(`📷 ${n} foto(s) subidas a Drive`); } render(); },
   backupJson: () => { downloadBlob(backupBlob(), `respaldo-elite-pool-${todayISO()}.json`); markBackup('Respaldo guardado en Descargas'); },
   shareBackup: async () => {
     const file = new File([backupBlob()], `respaldo-elite-pool-${todayISO()}.json`, { type: 'application/json' });
@@ -1843,6 +1889,7 @@ const A = {
     const wrap = el.parentElement, hid = wrap.previousElementSibling;
     hid.value = [...wrap.querySelectorAll('.chip.on')].map((b) => b.dataset.v).join(',');
   },
+  toggleFreqWeek: (d) => { const p = find('properties', d.id), n = +d.w, cur = p.freq_weeks && p.freq_weeks.length ? p.freq_weeks : [1]; const nx = cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n].sort(); upsert('properties', { ...p, freq_weeks: nx.length ? nx : [n] }); },
   togglePropDay: (d) => {
     const p = find('properties', d.id), n = +d.d, cur = p.service_days || [];
     upsert('properties', { ...p, service_days: cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n].sort() });
@@ -2156,6 +2203,8 @@ function onInput(e) {
 }
 async function onChange(e) {
   const t = e.target;
+  if (t.dataset.freq) { const p = find('properties', t.dataset.freq); if (p) { upsert('properties', { ...p, freq: t.value, freq_from: t.value[0] === 'N' ? (p.freq_from || todayISO()) : p.freq_from, freq_weeks: p.freq_weeks || [1] }); toast('Frecuencia guardada'); } return; }
+  if (t.dataset.freqfrom) { const p = find('properties', t.dataset.freqfrom); if (p && t.value) upsert('properties', { ...p, freq_from: t.value }); return; }
   if (t.dataset.invphotos) { const iv = find('invoices', t.dataset.invphotos); if (iv) upsert('invoices', { ...iv, with_photos: t.checked }); return; }
   if (t.dataset.qwhy) { UI.qd.why = t.checked; return; }
   if (t.dataset.expfile && t.files && t.files[0]) { const f = t.files[0]; t.value = ''; return scanReceipt(f); }
@@ -2247,7 +2296,7 @@ async function boot() {
   window.addEventListener('online', () => { render(); maybeSync(); });
   driveReturn();
   if (window.EP_NATIVE && EP_NATIVE.bioAvailable) EP_NATIVE.bioAvailable().then((v) => { UI.bioOk = !!v; if (UI.locked) lockRender(); }).catch(() => {});
-  if (UI.driveBack) { UI.driveBack = false; UI.view = null; UI.tab = 'msg'; UI.setTab = 'respaldo'; setTimeout(async () => { for (let i = 0; i < 25 && !(S.db && S.settings && S.settings.drive); i++) await new Promise((r) => setTimeout(r, 200)); toast('Conectado. Subiendo respaldo a Drive…'); const ok = await driveUpload(false); toast(ok ? '☁️ Respaldo subido a Google Drive' : 'No se pudo subir a Drive'); render(); }, 800); }
+  if (UI.driveBack) { UI.driveBack = false; UI.view = null; UI.tab = 'msg'; UI.setTab = 'respaldo'; setTimeout(async () => { for (let i = 0; i < 25 && !(S.db && S.settings && S.settings.drive); i++) await new Promise((r) => setTimeout(r, 200)); toast('Conectado. Subiendo respaldo a Drive…'); const ok = await driveUpload(false); toast(ok ? '☁️ Respaldo subido a Google Drive' : 'No se pudo subir a Drive'); if (ok && S.settings.drive.photos !== false) { const n = await driveUploadPhotos(false); if (n) toast(`📷 ${n} foto(s) subidas a Drive`); } render(); }, 800); }
   setTimeout(() => { const D = S.settings && S.settings.drive; if (D && D.auto && driveOn() && (!D.last || Date.now() - new Date(D.last).getTime() > 20 * 36e5)) driveAuto(); }, 9000);
   window.addEventListener('offline', render);
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); UI.installEvt = e; render(); });
