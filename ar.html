@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Medir con la cámara</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#0b1f3a;color:#fff}
+#home{padding:28px 20px;max-width:520px;margin:auto}
+button,a.b{display:block;width:100%;box-sizing:border-box;margin:10px 0;padding:16px;border:0;border-radius:14px;background:#0284c7;color:#fff;font-size:17px;font-weight:700;text-align:center;text-decoration:none}
+button.g{background:#334155}
+#ov{display:none;position:fixed;inset:0;pointer-events:none}
+#ov .top{position:absolute;left:0;right:0;top:0;padding:12px;background:rgba(0,0,0,.55);font-size:16px}
+#ov .bot{position:absolute;left:0;right:0;bottom:0;padding:10px;display:flex;gap:8px;pointer-events:auto}
+#ov button{margin:0;padding:14px 8px;font-size:15px}
+#res{display:none}
+small{opacity:.8}
+</style></head><body>
+<div id="home">
+  <h2>📏 Medir con la cámara</h2>
+  <p id="msg">Mide el <b>largo</b> y el <b>ancho</b> sobre el <b>borde o el piso alrededor</b> de la piscina (no sobre el agua: la cámara no la detecta bien).</p>
+  <p><small>1) Apunta al piso hasta ver el aro. 2) Toca «Marcar» en una esquina. 3) Camina a la otra esquina y toca «Marcar». Repite para el ancho.</small></p>
+  <button id="start">Iniciar medición</button>
+  <div id="res">
+    <h3 id="rtxt"></h3>
+    <a class="b" id="back" href="#">✅ Enviar a la app</a>
+    <button class="g" id="again">Medir otra vez</button>
+  </div>
+</div>
+<div id="ov"><div class="top" id="top">Apunta al piso…</div>
+  <div class="bot"><button id="mark">＋ Marcar</button><button class="g" id="undo">↩</button><button id="done" class="g">Terminar</button></div></div>
+<script>
+'use strict';
+const APP = /[?&]app=1/.test(location.search), M2FT = 3.28084;
+const $ = (id) => document.getElementById(id);
+let session, gl, refSpace, hitSource, prog, buf, hit = null, pts = [], meas = [];
+const vs = 'attribute vec3 p;uniform mat4 vp;void main(){gl_Position=vp*vec4(p,1.0);}';
+const fs = 'precision mediump float;uniform vec4 c;void main(){gl_FragColor=c;}';
+function sh(t, src) { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+function mul(a, b) { const o = new Float32Array(16); for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { let v = 0; for (let k = 0; k < 4; k++) v += a[k * 4 + j] * b[i * 4 + k]; o[i * 4 + j] = v; } return o; }
+function dist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+function fmt(m) { return m.toFixed(2) + ' m (' + (m * M2FT).toFixed(1) + ' pies)'; }
+function status() {
+  const open = pts.length % 2 === 1;
+  $('top').innerHTML = (meas.length ? meas.map((m, i) => (i === 0 ? 'Largo: ' : i === 1 ? 'Ancho: ' : 'Medida ' + (i + 1) + ': ') + fmt(m)).join('<br>') + '<br>' : '') + (open ? 'Ahora camina al otro extremo y toca «Marcar»' : meas.length >= 2 ? 'Listo: toca «Terminar»' : meas.length ? 'Marca las dos esquinas del ANCHO' : 'Marca las dos esquinas del LARGO');
+}
+function ring(c, n, r, ax, az) { const o = []; for (let i = 0; i < n; i++) { const a = (i / n) * 2 * Math.PI, b = ((i + 1) / n) * 2 * Math.PI; for (const [aa, rr] of [[a, r], [a, r * 0.7], [b, r], [b, r], [a, r * 0.7], [b, r * 0.7]]) o.push(c[0] + (ax[0] * Math.cos(aa) + az[0] * Math.sin(aa)) * rr, c[1] + (ax[1] * Math.cos(aa) + az[1] * Math.sin(aa)) * rr, c[2] + (ax[2] * Math.cos(aa) + az[2] * Math.sin(aa)) * rr); } return o; }
+function draw(color, verts, mode, vp) { gl.uniform4fv(gl.getUniformLocation(prog, 'c'), color); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW); gl.drawArrays(mode, 0, verts.length / 3); }
+function frame(t, f) {
+  session.requestAnimationFrame(frame);
+  const pose = f.getViewerPose(refSpace); if (!pose) return;
+  const layer = session.renderState.baseLayer; gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+  hit = null;
+  if (hitSource) { const r = f.getHitTestResults(hitSource); if (r.length) { const hp = r[0].getPose(refSpace); if (hp) { const m = hp.transform.matrix; hit = { pos: [m[12], m[13], m[14]], ax: [m[0], m[1], m[2]], az: [m[8], m[9], m[10]] }; } } }
+  gl.useProgram(prog); gl.enableVertexAttribArray(0); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.vertexAttribPointer(gl.getAttribLocation(prog, 'p'), 3, gl.FLOAT, false, 0, 0);
+  gl.disable(gl.DEPTH_TEST);
+  for (const v of pose.views) {
+    const vp = layer.getViewport(v), vpm = mul(v.projectionMatrix, v.transform.inverse.matrix);
+    gl.viewport(vp.x, vp.y, vp.width, vp.height); gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'vp'), false, vpm);
+    if (hit) draw([0.13, 0.83, 0.93, 0.9], ring(hit.pos, 32, 0.06, hit.ax, hit.az), gl.TRIANGLES);
+    for (let i = 0; i < pts.length; i++) { const p = pts[i]; draw([1, 1, 1, 1], ring(p, 20, 0.035, [1, 0, 0], [0, 0, 1]).concat(ring([p[0], p[1] + 0.001, p[2]], 20, 0.035, [1, 0, 0], [0, 0, 1])), gl.TRIANGLES); if (i % 2 === 1) draw([0.13, 0.83, 0.93, 1], [...pts[i - 1], ...p], gl.LINES); }
+    if (pts.length % 2 === 1 && hit) draw([1, 0.8, 0.1, 1], [...pts[pts.length - 1], ...hit.pos], gl.LINES);
+  }
+}
+$('mark').onclick = () => { if (!hit) return; pts.push(hit.pos.slice()); if (pts.length % 2 === 0) meas.push(dist(pts[pts.length - 2], pts[pts.length - 1])); status(); };
+$('undo').onclick = () => { if (!pts.length) return; if (pts.length % 2 === 0) meas.pop(); pts.pop(); status(); };
+$('done').onclick = () => { session && session.end(); };
+$('again').onclick = () => { $('res').style.display = 'none'; $('start').style.display = 'block'; };
+function finish() {
+  $('ov').style.display = 'none'; $('home').style.display = 'block'; $('start').style.display = 'none';
+  const L = meas[0], W = meas[1];
+  if (!L || !W) { $('msg').textContent = 'Necesitas medir el largo y el ancho (dos medidas).'; $('start').style.display = 'block'; return; }
+  $('res').style.display = 'block'; $('rtxt').innerHTML = 'Largo ' + fmt(L) + '<br>Ancho ' + fmt(W);
+  const q = 'l=' + L.toFixed(2) + '&w=' + W.toFixed(2);
+  $('back').href = APP ? 'com.elitepoolservice.pr://measure?' + q : './index.html#medida=' + L.toFixed(2) + ',' + W.toFixed(2);
+}
+$('start').onclick = async () => {
+  if (!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-ar').catch(() => false))) { $('msg').innerHTML = '⚠️ Este teléfono o navegador no permite medir con la cámara aquí (hace falta Chrome con «Servicios de Google Play para RA»). Usa la app «Medida» del teléfono y escribe los números.'; return; }
+  try {
+    pts = []; meas = [];
+    const canvas = document.createElement('canvas'); gl = canvas.getContext('webgl', { xrCompatible: true, alpha: true });
+    prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog); buf = gl.createBuffer();
+    session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: { root: $('ov') } });
+    await gl.makeXRCompatible();
+    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl, { alpha: true }) });
+    refSpace = await session.requestReferenceSpace('local');
+    hitSource = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
+    $('ov').style.display = 'block'; $('home').style.display = 'none'; status();
+    session.addEventListener('end', finish); session.requestAnimationFrame(frame);
+  } catch (e) { $('msg').textContent = 'No pude iniciar la cámara: ' + (e && e.message || e); }
+};
+</script></body></html>
