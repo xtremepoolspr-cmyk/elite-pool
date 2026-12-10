@@ -1,7 +1,19 @@
 /* Elite Pool Service PR — PWA (sin dependencias). Estado local en IndexedDB, funciona offline. */
 'use strict';
 
-const APP_VERSION = 'v66 · Frecuencia y fotos en Drive';
+/* Retorno de Google para la app del teléfono: este navegador recibe el permiso y se lo pasa a la app por un enlace directo. */
+(function () {
+  const h = location.hash || '';
+  if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) return;
+  if (!/state=epapk/.test(h) || !/access_token=|error=/.test(h)) return;
+  const link = 'com.elitepoolservice.pr://drive?' + h.slice(1);
+  try { history.replaceState(null, '', location.pathname); } catch (e) { /* nada */ }
+  document.documentElement.innerHTML = '<head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Elite Pool</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 20px;background:#0b1f3a;color:#fff"><h2>✅ Listo</h2><p>Toca el botón para volver a la app y terminar de subir el respaldo.</p><p><a href="' + link.replace(/"/g, '&quot;') + '" style="display:inline-block;background:#0284c7;color:#fff;padding:16px 28px;border-radius:14px;font-size:18px;font-weight:700;text-decoration:none">Volver a Elite Pool</a></p></body>';
+  setTimeout(() => { location.href = link; }, 300);
+  throw new Error('relay'); // no seguir cargando la app en este navegador
+})();
+
+const APP_VERSION = 'v70 · Calculadora de volumen, mapa y cámara';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -366,29 +378,64 @@ function notifCard() {
    Usa el inicio de sesión de Google (GIS) con permiso «drive.file»: la app solo ve la carpeta que ella misma crea. */
 const DRV = { token: null, exp: 0, busy: false };
 const driveOn = () => !!(S.settings.drive.clientId || '').trim();
-const driveRedirect = () => location.origin + location.pathname;
+const DRIVE_WEB = 'https://xtremepoolspr-cmyk.github.io/elite-pool/';
+const driveRedirect = () => (window.EP_NATIVE ? DRIVE_WEB : location.origin + location.pathname);
 const isApk = () => !!window.EP_NATIVE;
+function driveGo(prompt, mode) {
+  const apk = !!window.EP_NATIVE, st = (apk ? 'epapk' : 'ep') + Math.random().toString(36).slice(2, 10);
+  try { localStorage.setItem('ep_drv_state', st); localStorage.setItem('ep_drv_pending', '1'); localStorage.setItem('ep_drv_mode', mode); if (mode === 'auto') localStorage.setItem('ep_drv_try', todayISO()); } catch (e) { /* sin almacenamiento */ }
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: S.settings.drive.clientId.trim(), redirect_uri: driveRedirect(), response_type: 'token', scope: 'https://www.googleapis.com/auth/drive.file', include_granted_scopes: 'true', state: st, prompt });
+  if (apk) { toast('Abriendo Google en tu navegador…'); window.open(url, '_blank'); } else location.href = url;
+}
 /** Inicio de sesión por redirección (funciona en el navegador y en la app instalada; las ventanas emergentes de Google se quedan trabadas en el teléfono). */
 async function driveToken(interactive) {
   if (DRV.token && Date.now() < DRV.exp - 60000) return DRV.token;
   try { const j = JSON.parse(localStorage.getItem('ep_drv') || 'null'); if (j && j.t && Date.now() < j.exp - 60000) { DRV.token = j.t; DRV.exp = j.exp; return j.t; } } catch (e) { /* sin almacenamiento */ }
   if (!interactive) throw new Error('Sin sesión de Google: toca «Subir respaldo ahora» en Ajustes.');
-  const st = 'ep' + Math.random().toString(36).slice(2, 10);
-  try { localStorage.setItem('ep_drv_state', st); localStorage.setItem('ep_drv_pending', '1'); } catch (e) { /* sin almacenamiento */ }
-  location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: S.settings.drive.clientId.trim(), redirect_uri: driveRedirect(), response_type: 'token', scope: 'https://www.googleapis.com/auth/drive.file', include_granted_scopes: 'true', state: st, prompt: S.settings.drive.last ? 'select_account' : 'consent' });
+  driveGo(S.settings.drive.last ? 'none' : 'consent', interactive === 'auto' ? 'auto' : 'manual');
   return new Promise(() => {}); // la página se va a Google y vuelve
 }
 /** Al volver de Google: guarda el permiso y sube el respaldo. */
 function driveReturn() {
   const h = location.hash || ''; if (!/access_token=|error=/.test(h) || !/state=ep/.test(h)) return;
-  const q = new URLSearchParams(h.slice(1)); history.replaceState(null, '', location.pathname + location.search);
+  history.replaceState(null, '', location.pathname + location.search);
+  driveGot(new URLSearchParams(h.slice(1)));
+}
+/** Procesa la respuesta de Google (viene de la página o, en la app, del enlace directo). */
+function driveGot(q) {
   let st = ''; try { st = localStorage.getItem('ep_drv_state') || ''; } catch (e) { /* nada */ }
   if (q.get('state') !== st) return;
-  if (q.get('error')) { UI.driveErr = 'Google respondió: ' + q.get('error'); return; }
+  if (q.get('error')) {
+    let mode = ''; try { mode = localStorage.getItem('ep_drv_mode') || ''; } catch (e) { /* nada */ }
+    if (/interaction_required|login_required|consent_required|account_selection_required/.test(q.get('error'))) { if (mode === 'manual') UI.driveRetry = true; else UI.driveErr = 'Google pide que vuelvas a entrar: toca «Subir respaldo ahora».'; }
+    else UI.driveErr = 'Google respondió: ' + q.get('error');
+    return;
+  }
   DRV.token = q.get('access_token'); DRV.exp = Date.now() + (+q.get('expires_in') || 3600) * 1000;
   try { localStorage.setItem('ep_drv', JSON.stringify({ t: DRV.token, exp: DRV.exp })); localStorage.removeItem('ep_drv_state'); } catch (e) { /* nada */ }
   UI.driveBack = true;
 }
+/** Enlace directo recibido en la app: com.elitepoolservice.pr://drive?access_token=… */
+async function driveDeep(url) {
+  if (/^com\.elitepoolservice\.pr:\/\/measure/.test(String(url))) {
+    for (let i = 0; i < 40 && !(S.db && S.settings); i++) await new Promise((r) => setTimeout(r, 250));
+    const q = new URLSearchParams(String(url).split('?')[1] || ''); return arBack(q.get('l'), q.get('w'));
+  }
+  if (!/^com\.elitepoolservice\.pr:\/\/drive/.test(String(url))) return;
+  for (let i = 0; i < 40 && !(S.db && S.settings && S.settings.drive); i++) await new Promise((r) => setTimeout(r, 250));
+  driveGot(new URLSearchParams(String(url).split('?')[1] || ''));
+  if (UI.driveRetry) { UI.driveRetry = false; return driveGo('select_account', 'manual'); }
+  if (UI.driveBack) { UI.driveBack = false; await driveAfter(); } else render();
+}
+async function driveAfter() {
+  UI.view = null; UI.tab = 'msg'; UI.setTab = 'respaldo';
+  toast('Conectado a Drive. Subiendo respaldo…');
+  const ok = await driveUpload(false); toast(ok ? '☁️ Respaldo subido a Google Drive' : 'No se pudo subir a Drive');
+  if (ok && S.settings.drive.photos !== false) { const n = await driveUploadPhotos(false); if (n) toast(`📷 ${n} foto(s) subidas a Drive`); }
+  render();
+}
+window.addEventListener('ep-deeplink', (e) => driveDeep(e.detail));
+if (window.EP_DEEP) setTimeout(() => driveDeep(window.EP_DEEP), 0);
 async function driveApi(tok, url, opt = {}) {
   const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + tok, ...(opt.headers || {}) } });
   if (!r.ok) throw new Error('Drive respondió ' + r.status + ': ' + (await r.text()).slice(0, 160));
@@ -458,10 +505,118 @@ async function driveUploadPhotos(interactive) {
     return n;
   } catch (e) { UI.driveErr = e.message || String(e); return n; } finally { if (n) { S.settings.drive.photosLast = new Date().toISOString(); persist(); } DRV.busy = false; }
 }
+
+/* ---------- Fotos por la hoja de compartir (Drive manual): nombres «Cliente_fecha_antes-1.jpg» ---------- */
+const PH_CHUNK = 15;
+function photosList(days) {
+  const lim = days ? new Date(Date.now() - days * 864e5).toISOString().slice(0, 10) : '';
+  return pendingDrivePhotos0().filter((x) => !lim || x.date >= lim).sort((a, b) => (a.client + a.date).localeCompare(b.client + b.date));
+}
+function pendingDrivePhotos0() {
+  const stops = new Map(T('stops').map((x) => [x.id, x])), routes = new Map(T('routes').map((x) => [x.id, x]));
+  return T('photos').filter((ph) => ph.uri && ph.owner_type === 'STOP' && stops.has(ph.owner_id)).map((ph) => {
+    const st = stops.get(ph.owner_id), pr = find('properties', st.property_id), r = routes.get(st.route_id);
+    return { ph, client: pr ? clientName(pr.client_id) : 'Sin cliente', date: (r && r.date) || (ph.taken_at || todayISO()).slice(0, 10) };
+  });
+}
+function photosSheet(days) {
+  const L = photosList(days), n = Math.ceil(L.length / PH_CHUNK);
+  openSheet('📷 Enviar fotos a Drive', `${muted('Elige el período. Se envían por la hoja de compartir en grupos de ' + PH_CHUNK + ' fotos: en cada grupo elige Drive (y la carpeta). Cada foto lleva el nombre del cliente y la fecha.')}
+    <div class="btns mt-s">${[[1, 'Hoy'], [7, '7 días'], [30, '30 días'], [0, 'Todas']].map(([d, l]) => btn(l, 'photosOpen', { d }, 'sm ' + ((days || 0) === d ? '' : 'ghost'))).join('')}</div>
+    <div class="mt-s"></div>${L.length ? muted(`${L.length} foto(s) → ${n} grupo(s)`) + Array.from({ length: n }, (_, i) => `<div class="mt-s"></div>${btn(`📤 Grupo ${i + 1} de ${n} (${Math.min(PH_CHUNK, L.length - i * PH_CHUNK)} fotos)`, 'photosSend', { d: days || 0, i })}`).join('') : empty('No hay fotos en ese período')}`);
+}
+async function photosSend(days, i) {
+  const L = photosList(days).slice(i * PH_CHUNK, (i + 1) * PH_CHUNK), files = [];
+  const safe = (t) => String(t).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '');
+  for (let k = 0; k < L.length; k++) {
+    const it = L[k], b = await (await fetch(it.ph.uri)).blob();
+    files.push(new File([b], `${safe(it.client)}_${it.date}_${it.ph.kind === 'BEFORE' ? 'antes' : 'despues'}-${i * PH_CHUNK + k + 1}.jpg`, { type: b.type || 'image/jpeg' }));
+  }
+  if (!files.length) return;
+  if (navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files, title: 'Fotos Elite Pool' }); toast('Fotos enviadas'); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  files.forEach((f) => downloadBlob(f, f.name)); toast('Fotos guardadas en Descargas');
+}
+
+/* ---------- Calculadora de volumen: medidas, satélite (mapa) y cámara (AR) ---------- */
+const PC0 = () => ({ shape: 'RECT', unit: 'ft', L: '', W: '', W2: '', d1: '', d2: '', area: 0 });
+const pcProp = () => { const c = UI.pcCtx || {}; const w = c.id && find('waterBodies', c.id); return find('properties', w ? w.property_id : c.parent); };
+function pcResultHtml() {
+  const r = poolGallons(UI.pc);
+  if (!r) return muted('Escribe las medidas y la profundidad para ver el volumen.');
+  return `<div style="font-size:26px;font-weight:800;color:${COL.water}">${r.gal.toLocaleString('es-PR')} galones</div>${muted(`Superficie ≈ ${r.area_ft2.toLocaleString('es-PR')} pies² (${(r.area_ft2 / 10.7639).toFixed(1)} m²) · profundidad promedio ${r.avgD_ft} pies · ${(r.gal * 3.78541 / 1000).toFixed(1)} m³`)}`;
+}
+function pcSheet() {
+  const c = UI.pc, u = c.unit, sh = c.shape;
+  const num = (k, l, ph) => fld(l + ` (${u === 'm' ? 'm' : 'pies'})`, `<input data-pc="${k}" value="${esc(c[k])}" inputmode="decimal" placeholder="${ph || ''}">`);
+  openSheet('📐 Volumen de la piscina', `
+    <div class="chips">${POOL_SHAPES.map(([k, l]) => chip(l, sh === k, 'pcShape', { v: k })).join('')}</div>
+    <div class="seg mt-s">${[['ft', 'Pies'], ['m', 'Metros']].map(([k, l]) => `<button type="button" class="${u === k ? 'on' : ''}" data-act="pcUnit" data-v="${k}">${l}</button>`).join('')}</div>
+    ${sh === 'FREE' ? `<div class="mt-s">${muted(c.area ? `Área medida en el mapa: ${Math.round(c.area).toLocaleString('es-PR')} pies²` : 'Toca «Dibujar en el mapa» para medir el contorno.')}</div>` : `
+      ${num('L', sh === 'ROUND' ? 'Diámetro' : 'Largo', sh === 'ROUND' ? '15' : '30')}
+      ${sh === 'ROUND' ? '' : num('W', sh === 'KIDNEY' ? 'Ancho en un extremo' : 'Ancho', '15')}
+      ${sh === 'KIDNEY' ? num('W2', 'Ancho en el otro extremo', '10') : ''}`}
+    <div class="row2">${num('d1', 'Profundidad poca', '3.5')}${num('d2', 'Profundidad honda', '6')}</div>
+    <div class="card" id="pc_res" style="margin-top:8px">${pcResultHtml()}</div>
+    <div class="btns mt-s">${btn('🗺️ Dibujar en el mapa (satélite)', 'pcMap', {}, 'ghost')}${btn('📷 Medir con la cámara (AR)', 'pcAr', {}, 'ghost')}</div>
+    <div class="mt-s"></div>${btn('✅ Usar estos galones', 'pcUse')}
+    ${muted('Estimado: la forma real, los escalones y el fondo inclinado cambian el resultado. Para un número más exacto, mide con cinta o con la cámara.')}`);
+}
+/* mapa satélite (Esri World Imagery) con mira al centro */
+const CM_Z = 19, ESRI = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+function cmStats() {
+  const m = UI.cmap; if (!m || m.pts.length < 3) return null;
+  const r = m.pts[0], k = (156543.03392 / 2 ** 20) * Math.cos((r.lat * Math.PI) / 180);
+  return polyStats(m.pts.map((p) => [(mercX(p.lng, 20) - mercX(r.lng, 20)) * k, (mercY(p.lat, 20) - mercY(r.lat, 20)) * k]));
+}
+function cmapSheet() {
+  const m = UI.cmap;
+  openSheet('🗺️ Medir en el mapa', `${muted('Mueve el mapa hasta que la mira (+) quede sobre una esquina o punto del borde de la piscina y toca «Punto aquí». Sigue el contorno. Necesita internet y que la piscina se vea desde arriba.')}
+    <div id="cmap" style="position:relative;height:48vh;min-height:260px;overflow:hidden;border-radius:12px;background:#223;touch-action:none;margin-top:8px"><div class="ctiles" style="position:absolute;inset:0"></div><svg class="cpoly" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"></svg><div style="position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px;pointer-events:none;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #000"></div><div style="position:absolute;left:50%;top:50%;width:2px;height:2px;margin:-1px;background:#f43;pointer-events:none"></div><div style="position:absolute;right:6px;bottom:4px;font-size:10px;color:#fff;text-shadow:0 0 3px #000;pointer-events:none">Imágenes © Esri</div></div>
+    <div class="card" id="cm_res" style="margin-top:8px"></div>
+    <div class="btns mt-s">${btn('＋ Punto aquí', 'cmAdd', {}, 'sm')}${btn('↩ Deshacer', 'cmUndo', {}, 'sm ghost')}${btn('🗑 Limpiar', 'cmClear', {}, 'sm ghost')}${btn('📍 Mi ubicación', 'cmGps', {}, 'sm ghost')}${btn('➖', 'cmZoom', { d: -1 }, 'sm ghost')}${btn('➕', 'cmZoom', { d: 1 }, 'sm ghost')}</div>
+    <div class="mt-s"></div>${btn('✅ Usar estas medidas', 'cmUse')}`);
+  initCmap();
+}
+function initCmap() {
+  const el = document.getElementById('cmap'); if (!el) return;
+  const m = UI.cmap, tiles = el.querySelector('.ctiles'), svg = el.querySelector('.cpoly'), res = document.getElementById('cm_res');
+  const w = el.clientWidth, h = el.clientHeight;
+  const draw = () => {
+    const cx = mercX(m.lng, m.z), cy = mercY(m.lat, m.z), left = cx - w / 2, top = cy - h / 2, n = 2 ** m.z; let t = '';
+    for (let ty = Math.floor(top / TILE); ty <= Math.floor((top + h) / TILE); ty++) {
+      if (ty < 0 || ty >= n) continue;
+      for (let tx = Math.floor(left / TILE); tx <= Math.floor((left + w) / TILE); tx++) t += `<img alt="" draggable="false" src="${ESRI(m.z, ((tx % n) + n) % n, ty)}" style="position:absolute;width:${TILE}px;height:${TILE}px;left:${Math.round(tx * TILE - left)}px;top:${Math.round(ty * TILE - top)}px">`;
+    }
+    tiles.innerHTML = t;
+    const P = m.pts.map((p) => [mercX(p.lng, m.z) - left, mercY(p.lat, m.z) - top]);
+    svg.innerHTML = (P.length > 1 ? `<polygon points="${P.map((q) => q.map((v) => v.toFixed(1)).join(',')).join(' ')}" fill="rgba(2,132,199,.25)" stroke="#22d3ee" stroke-width="2"/>` : '') + P.map((q, i) => `<circle cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="5" fill="#fff" stroke="#0284c7" stroke-width="2"/>${i === 0 ? '' : ''}`).join('');
+    const st = cmStats();
+    res.innerHTML = st ? `<b>≈ ${st.L_ft} × ${st.W_ft} pies</b> · área ${Math.round(st.area_ft2).toLocaleString('es-PR')} pies²` + muted(`${m.pts.length} puntos`) : muted(m.pts.length ? `${m.pts.length} punto(s). Necesitas al menos 3.` : 'Aún no hay puntos.');
+  };
+  UI.cmDraw = draw; draw();
+  let drag = false, sx = 0, sy = 0, c0x = 0, c0y = 0;
+  el.onpointerdown = (e) => { drag = true; sx = e.clientX; sy = e.clientY; c0x = mercX(m.lng, m.z); c0y = mercY(m.lat, m.z); try { el.setPointerCapture(e.pointerId); } catch (x) { /* nada */ } };
+  el.onpointermove = (e) => { if (!drag) return; m.lng = unX(c0x - (e.clientX - sx), m.z); m.lat = unY(c0y - (e.clientY - sy), m.z); draw(); };
+  el.onpointerup = el.onpointercancel = () => { drag = false; };
+}
+/* retorno de la medición con la cámara */
+function pcRestore(L, W) {
+  let st = null; try { st = JSON.parse(localStorage.getItem('ep_calc') || 'null'); } catch (e) { /* nada */ }
+  if (!st) return false;
+  UI.pc = { ...PC0(), ...st.calc, unit: 'm', L: String(L), W: String(W) }; if (UI.pc.shape === 'ROUND' || UI.pc.shape === 'FREE') UI.pc.shape = 'RECT';
+  UI.pcCtx = st.ctx; UI.wbDraft = st.draft || null;
+  try { localStorage.removeItem('ep_calc'); } catch (e) { /* nada */ }
+  UI.tab = 'clients'; UI.view = null; render(); pcSheet(); return true;
+}
+function arBack(L, W) { if (+L > 0 && +W > 0 && !pcRestore(+L, +W)) toast('Medida recibida, pero no encontré la piscina. Vuelve a abrir la calculadora.'); }
 /** Subida sin molestar: solo si hay sesión de Google activa; si no, queda para hacerla a mano. */
 async function driveAuto() {
   if (!driveOn() || !S.settings.drive.auto || !navigator.onLine) return;
-  const ok = await driveUpload(false);
+  let tried = ''; try { tried = localStorage.getItem('ep_drv_try') || ''; } catch (e) { /* nada */ }
+  let ok = await driveUpload(false);
+  if (!ok && /Sin sesión de Google/.test(UI.driveErr || '') && tried !== todayISO()) { UI.driveErr = ''; await driveUpload('auto'); return; } // renueva el permiso sin pantallas (una vez al día)
   if (ok) toast('☁️ Respaldo subido a Google Drive');
   if (ok && S.settings.drive.photos !== false) { const n = await driveUploadPhotos(false); if (n) toast(`📷 ${n} foto(s) subidas a Drive por cliente y fecha`); }
 }
@@ -698,11 +853,12 @@ const PROP_F = [
   { k: 'access_notes', l: 'Notas de acceso (mascotas, cuarto de bombas)', t: 'area' }, { k: 'gps', t: 'gps' }, { k: 'lat', l: 'Latitud', t: 'number', ph: '18.2341' }, { k: 'lng', l: 'Longitud', t: 'number', ph: '-66.0485' },
 ];
 const NEWCLIENT_PROP_F = [{ k: 'address', l: 'Dirección de la propiedad (opcional)' }, { k: 'municipality', l: 'Municipio / zona', ph: 'Caguas, San Juan, Guaynabo, Dorado…' }, { k: 'gate_code', l: 'Código de portón' }, { k: 'service_days', l: 'Días de servicio de esta propiedad', t: 'days' }, { k: 'fee', l: 'Precio de ESTA propiedad ($) — déjalo vacío para usar el precio del cliente', t: 'number', ph: 'Ej. 85' }, { k: 'gps', t: 'gps' }, { k: 'lat', l: 'Latitud', t: 'number' }, { k: 'lng', l: 'Longitud', t: 'number' }];
-const WB_F = [{ k: 'name', l: 'Nombre', req: 1, ph: 'Piscina Principal, Jacuzzi, Espejo de Agua' }, { k: 'type', l: 'Tipo', t: 'choice', o: [['Pool', 'Piscina'], ['Jacuzzi', 'Jacuzzi'], ['Commercial', 'Comercial']] }, { k: 'gallons', l: 'Volumen (galones)', t: 'number', req: 1 }];
+const WB_F = [{ k: 'name', l: 'Nombre', req: 1, ph: 'Piscina Principal, Jacuzzi, Espejo de Agua' }, { k: 'type', l: 'Tipo', t: 'choice', o: [['Pool', 'Piscina'], ['Jacuzzi', 'Jacuzzi'], ['Commercial', 'Comercial']] }, { k: 'gallons', l: 'Volumen (galones)', t: 'number', req: 1 }, { k: '_calc', t: 'calc' }];
 const EQ_F = [{ k: 'category', l: 'Categoría', req: 1, ph: 'Bomba, Filtro, Calentador, Clorador salino, Automatización' }, { k: 'brand', l: 'Marca' }, { k: 'model', l: 'Modelo' }, { k: 'serial_number', l: 'Serial' }, { k: 'status', l: 'Estado', t: 'choice', o: [['OK', 'OK'], ['Atención', 'Atención'], ['Averiado', 'Averiado']] }];
 
 function formFieldHtml(f, val) {
   if (f.t === 'gps') return `<div class="fld"><button type="button" class="btn dark" data-act="useGps">📍 Usar mi ubicación actual</button><div class="muted mt-s" id="gps_msg">Párate frente a la casa y toca el botón: guarda las coordenadas exactas${online() ? ' y propone la dirección' : ''}.</div></div>`;
+  if (f.t === 'calc') return `<div class="fld"><button type="button" class="btn ghost" data-act="pcOpen">📐 Calcular volumen (medidas, satélite o cámara)</button></div>`;
   if (f.t === 'hdr') return '<h2>📍 Propiedad y ubicación</h2>';
   if (f.t === 'days') {
     const sel = String(val || '').split(',').filter((x) => x !== '');
@@ -718,7 +874,7 @@ function openForm(kind, id, parent) {
   let v = {};
   if (kind === 'client') { const c = id && find('clients', id); v = c ? { name: c.name, phone: c.phone, email: c.email, fee_type: c.fee_type || 'MONTHLY', service_name: c.service_name || '', bill_split: c.bill_split === 'PROP' ? 'PROP' : 'ALL', monthly_fee: c.monthly_fee, tags: c.tags.join(', '), channel: c.dispatch_channel_pref, format: c.dispatch_format_pref, notes: c.notes } : { channel: 'WHATSAPP', format: 'TEXT', fee_type: 'MONTHLY', monthly_fee: 0 }; }
   if (kind === 'prop') { const p = id && find('properties', id); v = p ? { ...p } : {}; }
-  if (kind === 'wb') { const w = id && find('waterBodies', id); v = w ? { ...w } : { type: 'Pool' }; }
+  if (kind === 'wb') { const w = id && find('waterBodies', id); v = w ? { ...w } : { type: 'Pool' }; if (UI.wbDraft && UI.wbDraft.id === (id || '') && UI.wbDraft.parent === (parent || '')) v = { ...v, ...UI.wbDraft.v }; }
   if (kind === 'equip') { const e = id && find('equipment', id); v = e ? { ...e } : { status: 'OK' }; }
   const fields = kind === 'client' && !id ? [...defs[0], { k: '_h', t: 'hdr' }, ...NEWCLIENT_PROP_F] : defs[0];
   UI.form = { kind, id, parent, fields };
@@ -742,6 +898,7 @@ function submitForm() {
     upsert('properties', { ...(old || {}), id: old ? old.id : uid('p'), client_id: old ? old.client_id : F.parent, fee: toNum(g('fee')) ?? null, address: g('address'), municipality: g('municipality'), gate_code: g('gate_code'), access_notes: g('access_notes'), service_days: daysOf(g('service_days')), lat: toNum(g('lat')) ?? DEPOT.lat, lng: toNum(g('lng')) ?? DEPOT.lng });
   } else if (F.kind === 'wb') {
     const old = F.id && find('waterBodies', F.id);
+    UI.wbDraft = null; UI.pc = null;
     upsert('waterBodies', { id: old ? old.id : uid('w'), property_id: old ? old.property_id : F.parent, name: g('name'), type: g('type') || 'Pool', gallons: Math.round(toNum(g('gallons')) || 0) });
   } else {
     const old = F.id && find('equipment', F.id);
@@ -913,7 +1070,8 @@ function debtorsHtml() {
   const tot = r2(list.reduce((s, d) => s + d.total, 0));
   return `<h2>💸 Quién me debe (${list.length})</h2><div class="card" style="border-left:6px solid ${COL.bad}">${muted('Vencido en total: ' + money(tot))}` + list.map((d) => `<div class="row between" style="padding:8px 0;border-top:1px solid var(--border);margin-top:8px"><div class="grow"><b>${esc(d.c.name)}</b>${muted(`${money(d.total)} · ${d.days} día(s) de atraso${d.c.last_reminder ? ' · recordado ' + fmtDate(d.c.last_reminder) : ''}`)}</div>${btn('📲 Recordar', 'remind', { id: d.c.id }, 'sm')}</div>`).join('') + `${muted('Se abre WhatsApp (o tu canal preferido) con el mensaje listo; solo toca enviar.', 'mt-s')}</div>`;
 }
-const backupBanner = () => (S.loadFailed ? `<div class="card" style="border-left:6px solid ${COL.bad}"><b>⚠️ No pude leer tus datos guardados</b>${muted('Para no pisarlos, la app NO está guardando nada ahora. Cierra la app por completo y ábrela de nuevo. Si sigue igual, no hagas cambios y avísame.')}</div>` : '') + ((backupStale() || dayDoneUnsaved()) && !UI.bkSnooze && T('clients').length ? `<div class="card" style="border-left:6px solid ${COL.warn}"><b>💾 ${!backupStale() ? '¡Terminaste la ruta de hoy! Respáldala ahora' : S.lastBackup ? 'Hace ' + Math.max(1, Math.round((Date.now() - new Date(S.lastBackup).getTime()) / 864e5)) + ' día(s) sin respaldo' : 'Aún no has hecho un respaldo'}</b>${muted('Tus datos viven solo en este teléfono. Envíatelo por correo, WhatsApp o Drive: toma 10 segundos.')}<div class="btns mt-s">${btn('📤 Respaldar ahora', 'shareBackup', {}, 'sm')}${btn('Más tarde', 'snoozeBackup', {}, 'sm ghost')}</div></div>` : '');
+const driveStale = () => { const D = S.settings && S.settings.drive; return !!(D && D.auto && driveOn() && T('clients').length && (!D.last || Date.now() - new Date(D.last).getTime() > 30 * 36e5)); };
+const backupBanner = () => (driveStale() && !UI.bkSnooze ? `<div class="card" style="border-left:6px solid ${COL.water}"><b>☁️ Respaldo en Drive pendiente</b>${muted(S.settings.drive.last ? 'Última subida: ' + fmtDateTime(S.settings.drive.last) + '. Google pide confirmar de vez en cuando; toca el botón.' : 'Aún no has subido nada a Drive.')}${UI.driveErr ? muted('⚠️ ' + esc(UI.driveErr)) : ''}<div class="btns mt-s">${btn('☁️ Subir a Drive ahora', 'driveNow', {}, 'sm')}</div></div>` : '') + (S.loadFailed ? `<div class="card" style="border-left:6px solid ${COL.bad}"><b>⚠️ No pude leer tus datos guardados</b>${muted('Para no pisarlos, la app NO está guardando nada ahora. Cierra la app por completo y ábrela de nuevo. Si sigue igual, no hagas cambios y avísame.')}</div>` : '') + ((backupStale() || dayDoneUnsaved()) && !UI.bkSnooze && T('clients').length ? `<div class="card" style="border-left:6px solid ${COL.warn}"><b>💾 ${!backupStale() ? '¡Terminaste la ruta de hoy! Respáldala ahora' : S.lastBackup ? 'Hace ' + Math.max(1, Math.round((Date.now() - new Date(S.lastBackup).getTime()) / 864e5)) + ' día(s) sin respaldo' : 'Aún no has hecho un respaldo'}</b>${muted('Tus datos viven solo en este teléfono. Envíatelo por correo, WhatsApp o Drive: toma 10 segundos.')}<div class="btns mt-s">${btn('📤 Respaldar ahora', 'shareBackup', {}, 'sm')}${btn('Más tarde', 'snoozeBackup', {}, 'sm ghost')}</div></div>` : '');
 /** Último día del mes con servicio programado para el cliente (todas sus propiedades activas, sin pausas). */
 function lastServiceDate(c, period) {
   const [y, m] = period.split('-').map(Number), n = new Date(y, m, 0).getDate(), props = activeProps().filter((p) => p.client_id === c.id);
@@ -1181,7 +1339,7 @@ function msgTab() {
   h += driveCard();
   h += `<h2>💾 Respaldo de datos</h2><div class="card">Tus datos viven solo en este teléfono. Guarda un respaldo seguido (y súbelo a Drive o envíatelo por WhatsApp/correo).
     <div class="mt-s" style="font-weight:700;color:${backupStale() ? COL.warn : COL.ok}">${S.lastBackup ? 'Último respaldo: ' + fmtDateTime(S.lastBackup) : 'Aún no has hecho ningún respaldo'}</div>
-    <div class="mt-s"></div>${btn('💾 Guardar respaldo en el teléfono', 'backupJson')}<div class="mt-s"></div>${btn('📤 Enviar / guardar en Drive o WhatsApp', 'shareBackup', {}, 'ghost')}<div class="mt-s"></div>${btn('📊 Exportar a Excel (.xlsx)', 'exportXlsx', {}, 'ghost')}
+    <div class="mt-s"></div>${btn('💾 Guardar respaldo en el teléfono', 'backupJson')}<div class="mt-s"></div>${btn('📤 Enviar / guardar en Drive o WhatsApp', 'shareBackup', {}, 'ghost')}<div class="mt-s"></div>${btn('📷 Enviar fotos a Drive (manual)', 'photosOpen', {}, 'ghost')}<div class="mt-s"></div>${btn('📊 Exportar a Excel (.xlsx)', 'exportXlsx', {}, 'ghost')}
     ${muted('El archivo .json es el respaldo completo (clientes, historial, fotos, logo) y se puede restaurar. El Excel es para consultar o imprimir: clientes, facturas y lecturas.', 'mt-s')}
     <div class="mt"></div><label class="btn ghost">♻️ Restaurar desde un respaldo (.json)<input type="file" accept=".json,application/json" hidden data-restore="1"></label></div>
     <h2>🔒 Clave de acceso</h2><div class="card">${S.lock ? `<b style="color:${COL.ok}">● Clave activa</b>${muted('Bloquear la app después de salir por:', 'mt-s')}<div class="chips mt-s">${AUTO_OPTS.map(([v, l]) => chip(l, (S.lock.auto ?? 5) === v, 'setAutoLock', { v })).join('')}</div>${UI.bioOk ? `<div class="chk mt-s"><span class="t">Entrar con huella dactilar</span><label class="sw"><input type="checkbox" data-biotog="1"${S.lock.bio ? ' checked' : ''}><i></i></label></div>${muted('La clave sigue funcionando siempre como respaldo.')}` : ''}${btn('🔒 Bloquear ahora', 'lockNow', {}, 'dark')}<div class="btns"><button class="btn sm ghost" data-act="openPinSetup">Cambiar clave</button><button class="btn sm ghost" data-act="openPinRemove">Quitar clave</button></div>` : `Pide una clave de 4 a 6 números cada vez que se abre la app, para que nadie más haga cambios.<div class="mt-s"></div>${btn('Crear clave', 'openPinSetup', {}, 'dark')}`}
@@ -1840,6 +1998,46 @@ const A = {
     }
     downloadBlob(file, file.name); markBackup('Respaldo guardado en Descargas');
   },
+  pcOpen: () => {
+    const g = (k) => { const e = document.querySelector(`#frm [name="${k}"]`); return e ? e.value.trim() : ''; };
+    const F = UI.form || {};
+    UI.pcCtx = { id: F.id || '', parent: F.parent || '' };
+    UI.wbDraft = { id: F.id || '', parent: F.parent || '', v: { name: g('name'), type: g('type') || 'Pool', gallons: g('gallons') } };
+    if (!UI.pc) UI.pc = PC0();
+    pcSheet();
+  },
+  pcShape: (d) => { UI.pc.shape = d.v; pcSheet(); },
+  pcUnit: (d) => { UI.pc.unit = d.v; pcSheet(); },
+  pcUse: () => {
+    const r = poolGallons(UI.pc); if (!r) { toast('Faltan medidas o profundidad'); return; }
+    const c = UI.pcCtx || {}; UI.wbDraft = { id: c.id || '', parent: c.parent || '', v: { ...((UI.wbDraft || {}).v || {}), gallons: String(r.gal) } };
+    openForm('wb', c.id || '', c.parent || ''); toast('Volumen puesto: ' + r.gal.toLocaleString('es-PR') + ' gal');
+  },
+  pcMap: () => {
+    const p = pcProp(), has = p && p.lat && !(Math.abs(p.lat - DEPOT.lat) < 1e-6 && Math.abs(p.lng - DEPOT.lng) < 1e-6);
+    UI.cmap = UI.cmap || { lat: has ? p.lat : DEPOT.lat, lng: has ? p.lng : DEPOT.lng, z: CM_Z, pts: [] };
+    if (has && !UI.cmap.pts.length) { UI.cmap.lat = p.lat; UI.cmap.lng = p.lng; UI.cmap.z = CM_Z; }
+    cmapSheet(); if (!has && !UI.cmap.pts.length) toast('Esta propiedad no tiene GPS: toca «Mi ubicación» estando en la casa');
+  },
+  cmAdd: () => { const m = UI.cmap; m.pts.push({ lat: m.lat, lng: m.lng }); UI.cmDraw(); },
+  cmUndo: () => { UI.cmap.pts.pop(); UI.cmDraw(); },
+  cmClear: () => { UI.cmap.pts = []; UI.cmDraw(); },
+  cmZoom: (d) => { const m = UI.cmap; m.z = Math.max(15, Math.min(CM_Z, m.z + (+d.d))); UI.cmDraw(); },
+  cmGps: () => {
+    if (!navigator.geolocation) { toast('Este teléfono no da ubicación'); return; }
+    navigator.geolocation.getCurrentPosition((pos) => { UI.cmap.lat = pos.coords.latitude; UI.cmap.lng = pos.coords.longitude; UI.cmap.z = CM_Z; UI.cmDraw(); }, () => toast('No pude obtener la ubicación'), { enableHighAccuracy: true, timeout: 15000 });
+  },
+  cmUse: () => {
+    const st = cmStats(); if (!st) { toast('Marca al menos 3 puntos'); return; }
+    Object.assign(UI.pc, { shape: 'FREE', unit: 'ft', area: st.area_ft2, L: String(st.L_ft), W: String(st.W_ft) }); pcSheet();
+  },
+  pcAr: () => {
+    try { localStorage.setItem('ep_calc', JSON.stringify({ calc: UI.pc, ctx: UI.pcCtx, draft: UI.wbDraft })); } catch (e) { /* nada */ }
+    const apk = !!window.EP_NATIVE, url = (apk ? DRIVE_WEB : new URL('./', location.href).href) + 'ar.html' + (apk ? '?app=1' : '');
+    if (apk) window.open(url, '_blank'); else location.href = url;
+  },
+  photosOpen: (d) => photosSheet(+d.d || 0),
+  photosSend: (d) => photosSend(+d.d || 0, +d.i || 0),
   exportXlsx: () => { downloadBlob(buildXlsx(backupSheets(S.db)), `clientes-elite-pool-${todayISO()}.xlsx`); toast('Excel guardado en Descargas'); },
   pick: (d, el) => { const seg = el.parentElement; seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === el)); seg.previousElementSibling.value = d.v; },
   submitForm,
@@ -2184,6 +2382,7 @@ function onInput(e) {
   else if (t.dataset.qp) UI.qd.prospect[t.dataset.qp] = t.value;
   else if (t.dataset.xf) UI.xd[t.dataset.xf] = t.value;
   else if (t.dataset.xl) { const [i, f] = t.dataset.xl.split(':'); UI.xd.items[+i][f] = t.value; if (f === 'desc' && !UI.xd.items[+i].man) { const c = classifyItem(t.value); UI.xd.items[+i].type = c.type; UI.xd.items[+i].cat = c.cat; const sel = document.querySelector(`[data-xlt="${i}"]`); if (sel) sel.value = c.type; } }
+  else if (t.dataset.pc) { UI.pc[t.dataset.pc] = t.value; const r = document.getElementById('pc_res'); if (r) r.innerHTML = pcResultHtml(); }
   else if (t.dataset.qf) UI.qd[t.dataset.qf] = t.value;
   else if (t.id === 'q_disc') { UI.qd.discount = t.value; const e = document.getElementById('q_tot'); if (e) e.textContent = money(qdTotal()); }
   else if (t.id === 'q_valid') UI.qd.valid_until = t.value;
@@ -2295,8 +2494,10 @@ async function boot() {
   document.addEventListener('change', onChange);
   window.addEventListener('online', () => { render(); maybeSync(); });
   driveReturn();
+  { const mm = /[#&]medida=([\d.]+),([\d.]+)/.exec(location.hash || ''); if (mm) { history.replaceState(null, '', location.pathname + location.search); setTimeout(async () => { for (let i = 0; i < 25 && !(S.db && S.settings); i++) await new Promise((r) => setTimeout(r, 200)); arBack(mm[1], mm[2]); }, 600); } }
+  if (UI.driveRetry) { UI.driveRetry = false; setTimeout(async () => { for (let i = 0; i < 25 && !(S.settings && S.settings.drive); i++) await new Promise((r) => setTimeout(r, 200)); driveGo('select_account', 'manual'); }, 500); }
   if (window.EP_NATIVE && EP_NATIVE.bioAvailable) EP_NATIVE.bioAvailable().then((v) => { UI.bioOk = !!v; if (UI.locked) lockRender(); }).catch(() => {});
-  if (UI.driveBack) { UI.driveBack = false; UI.view = null; UI.tab = 'msg'; UI.setTab = 'respaldo'; setTimeout(async () => { for (let i = 0; i < 25 && !(S.db && S.settings && S.settings.drive); i++) await new Promise((r) => setTimeout(r, 200)); toast('Conectado. Subiendo respaldo a Drive…'); const ok = await driveUpload(false); toast(ok ? '☁️ Respaldo subido a Google Drive' : 'No se pudo subir a Drive'); if (ok && S.settings.drive.photos !== false) { const n = await driveUploadPhotos(false); if (n) toast(`📷 ${n} foto(s) subidas a Drive`); } render(); }, 800); }
+  if (UI.driveBack) { UI.driveBack = false; setTimeout(async () => { for (let i = 0; i < 25 && !(S.db && S.settings && S.settings.drive); i++) await new Promise((r) => setTimeout(r, 200)); driveAfter(); }, 800); }
   setTimeout(() => { const D = S.settings && S.settings.drive; if (D && D.auto && driveOn() && (!D.last || Date.now() - new Date(D.last).getTime() > 20 * 36e5)) driveAuto(); }, 9000);
   window.addEventListener('offline', render);
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); UI.installEvt = e; render(); });

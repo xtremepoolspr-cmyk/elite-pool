@@ -114,6 +114,37 @@ const freqLabel = (p) => {
   const w = (p.freq_weeks && p.freq_weeks.length ? p.freq_weeks : [1]).slice().sort().map((x) => (x === 5 ? 'última' : x + '.ª'));
   return `semana ${w.join(' y ')} del mes`;
 };
+
+/* ---------- Volumen de piscina (galones US) ---------- */
+const FT_PER_M = 3.28084, GAL_PER_FT3 = 7.48052;
+const POOL_SHAPES = [['RECT', 'Rectangular'], ['OVAL', 'Ovalada'], ['ROUND', 'Redonda'], ['KIDNEY', 'Riñón'], ['FREE', 'Forma libre (mapa)']];
+/** c: {shape, unit:'ft'|'m', L, W, W2, d1, d2, area (pies² para FREE)}. Devuelve {gal, area_ft2, avgD_ft} o null si falta algo. */
+function poolGallons(c) {
+  const k = c.unit === 'm' ? FT_PER_M : 1, n = (v) => (Number(String(v ?? '').replace(',', '.')) || 0) * k;
+  const L = n(c.L), W = n(c.W), W2 = n(c.W2), d1 = n(c.d1), d2 = n(c.d2 || c.d1), avgD = (d1 + d2) / 2;
+  let area = 0;
+  if (c.shape === 'RECT') area = L * W;
+  else if (c.shape === 'OVAL') area = Math.PI / 4 * L * W;
+  else if (c.shape === 'ROUND') area = Math.PI / 4 * L * L;
+  else if (c.shape === 'FREE') area = Number(c.area) || 0;
+  if (c.shape === 'KIDNEY') area = ((W + (W2 || W)) * L * 0.45);
+  if (!(area > 0) || !(avgD > 0)) return null;
+  return { gal: Math.round(area * avgD * GAL_PER_FT3), area_ft2: Math.round(area * 10) / 10, avgD_ft: Math.round(avgD * 100) / 100 };
+}
+/** Área (pies²) y rectángulo mínimo (largo, ancho en pies) de un polígono en metros [[x,y],…]. */
+function polyStats(ptsM) {
+  if (!ptsM || ptsM.length < 3) return null;
+  let a = 0; for (let i = 0; i < ptsM.length; i++) { const [x1, y1] = ptsM[i], [x2, y2] = ptsM[(i + 1) % ptsM.length]; a += x1 * y2 - x2 * y1; }
+  const area = Math.abs(a) / 2 * FT_PER_M * FT_PER_M;
+  let best = null;
+  for (let deg = 0; deg < 180; deg++) {
+    const t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [x, y] of ptsM) { const u = x * c + y * s, v = -x * s + y * c; if (u < x0) x0 = u; if (u > x1) x1 = u; if (v < y0) y0 = v; if (v > y1) y1 = v; }
+    const w = x1 - x0, h = y1 - y0; if (!best || w * h < best.a) best = { a: w * h, w, h };
+  }
+  return { area_ft2: Math.round(area * 10) / 10, L_ft: Math.round(Math.max(best.w, best.h) * FT_PER_M * 10) / 10, W_ft: Math.round(Math.min(best.w, best.h) * FT_PER_M * 10) / 10 };
+}
 const DEFAULT_CHEM = { sanitizer: 'LIQ125', ph_down: 'MURIATIC', calcium: 'CACL77' };
 const DEFAULT_TARGETS = { free_chlorine: 3, ph: 7.4, alkalinity: 90, cyanuric_acid: 40, calcium_hardness: 300, salt: 3200 };
 const chemPrefs = (...layers) => { const o = { ...DEFAULT_CHEM }; layers.forEach((l) => l && Object.keys(l).forEach((k) => { if (l[k] && (CHEM_CATS.find((c) => c.k === k) || {}).list && CHEM_CATS.find((c) => c.k === k).list[l[k]]) o[k] = l[k]; })); return o; };
@@ -1723,4 +1754,4 @@ async function processPhoto(file, kind, coords) {
   return { uri: cv.toDataURL('image/jpeg', 0.72), w, h };
 }
 
-if (typeof module !== 'undefined') module.exports = { FREQS, freqOk, freqPerMonth, freqLabel, invPhotos, sharePhotos, isPoolClient, phosLevel, ISSUE_HELP, APPROVAL_TXT, buildChecklist, groupToItems, SUPER_REASONS, invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };
+if (typeof module !== 'undefined') module.exports = { POOL_SHAPES, poolGallons, polyStats, FT_PER_M, FREQS, freqOk, freqPerMonth, freqLabel, invPhotos, sharePhotos, isPoolClient, phosLevel, ISSUE_HELP, APPROVAL_TXT, buildChecklist, groupToItems, SUPER_REASONS, invMethods, paymentInstructionsAll, rowsFromBoxes, parseReceipt, classifyItem, itemSize, expenseSummary, parseMoney, QUOTE_TPLS, quoteScope, qrMatrix, buildReceiptDoc, TERMS, termsLabel, dueFor, PAY_METHODS, invPaid, invBalance, clientCredit, clientOwed, routeKm, SANITIZERS, PH_DOWN, CALCIUM_UP, CHEM_CATS, DEFAULT_CHEM, DEFAULT_TARGETS, chemPrefs, suggestDoses, propFee, propFeeLabel, buildQuoteDoc, quoteTotals, quoteStatus, nextQuoteNumber, feeLabel, athUrl, paymentInstructions, buildXlsx, backupSheets, buildPdf, suggestDoses, classify, buildInvoice, optimizeOrder, planDispatch, waLink, mergeSettings, buildStopDoc, buildInvoiceDoc, invNumber, tw, HW };
