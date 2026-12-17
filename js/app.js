@@ -7,13 +7,16 @@
   if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) return;
   if (!/state=epapk/.test(h) || !/access_token=|error=/.test(h)) return;
   const link = 'com.elitepoolservice.pr://drive?' + h.slice(1);
+  const ilink = 'intent://drive?' + h.slice(1) + '#Intent;scheme=com.elitepoolservice.pr;package=com.elitepoolservice.pr;end';
   try { history.replaceState(null, '', location.pathname); } catch (e) { /* nada */ }
-  document.documentElement.innerHTML = '<head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Elite Pool</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 20px;background:#0b1f3a;color:#fff"><h2>✅ Listo</h2><p>Toca el botón para volver a la app y terminar de subir el respaldo.</p><p><a href="' + link.replace(/"/g, '&quot;') + '" style="display:inline-block;background:#0284c7;color:#fff;padding:16px 28px;border-radius:14px;font-size:18px;font-weight:700;text-decoration:none">Volver a Elite Pool</a></p></body>';
-  setTimeout(() => { location.href = link; }, 300);
+  const bs = 'display:block;box-sizing:border-box;width:100%;margin:12px 0;background:#0284c7;color:#fff;padding:16px;border:0;border-radius:14px;font-size:18px;font-weight:700;text-decoration:none;text-align:center';
+  document.documentElement.innerHTML = '<head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Elite Pool</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:40px 20px;background:#0b1f3a;color:#fff;max-width:520px;margin:auto"><h2>✅ Listo</h2><p>Toca el botón para volver a la app y terminar de subir el respaldo.</p><a href="' + ilink.replace(/"/g, '&quot;') + '" style="' + bs + '">Volver a Elite Pool</a><p style="margin-top:28px;opacity:.85;font-size:14px">¿No se abrió la app? Toca «Copiar código», abre Elite Pool → Ajustes → Respaldo y pégalo en la casilla.</p><button id="cp" style="' + bs + ';background:#334155">Copiar código</button><p id="cpm"></p></body>';
+  document.getElementById('cp').onclick = async () => { try { await navigator.clipboard.writeText(link); document.getElementById('cpm').textContent = '✅ Código copiado'; } catch (e) { const t = document.createElement('textarea'); t.value = link; document.body.appendChild(t); t.select(); document.execCommand('copy'); document.getElementById('cpm').textContent = '✅ Código copiado'; } };
+  setTimeout(() => { location.href = ilink; }, 400);
   throw new Error('relay'); // no seguir cargando la app en este navegador
 })();
 
-const APP_VERSION = 'v70 · Calculadora de volumen, mapa y cámara';
+const APP_VERSION = 'v72 · Respaldo ligero (sin fotos)';
 const API_URL = null; // pon aquí la URL de tu backend para sincronizar de verdad (ver README)
 const COL = { water: '#0284c7', ok: '#10b981', warn: '#f59e0b', bad: '#ef4444', pending: '#94a3b8' };
 const TABS = [['routes', '📍', 'Rutas'], ['clients', '👥', 'Clientes'], ['chem', '🧪', 'Químicos'], ['orders', '📋', 'Órdenes'], ['shop', '🛒', 'Compras'], ['invoices', '🧾', 'Facturas'], ['msg', '⚙️', 'Ajustes']];
@@ -622,7 +625,7 @@ async function driveAuto() {
 }
 function driveCard() {
   const D = S.settings.drive;
-  return `<h2>☁️ Respaldo en Google Drive</h2><div class="card">${muted('Sube tu respaldo completo (clientes, historial y fotos) a una carpeta «Elite Pool Respaldos» en tu Google Drive. La app solo puede ver esa carpeta.')}
+  return `<h2>☁️ Respaldo en Google Drive</h2><div class="card">${muted('Sube tu respaldo (clientes, historial y facturas) a una carpeta «Elite Pool Respaldos» en tu Google Drive. La app solo puede ver esa carpeta.')}
     ${fld('ID de cliente de Google (se crea una sola vez; te guío)', `<input data-setv="drive.clientId" value="${esc(D.clientId)}" placeholder="xxxx.apps.googleusercontent.com" autocapitalize="off">`)}
     <div class="chk"><span class="t">Subir también las fotos, en carpetas por cliente y fecha</span><label class="sw"><input type="checkbox" data-set="drive.photos"${D.photos !== false ? ' checked' : ''}><i></i></label></div>
     ${D.photos !== false ? `${muted('Carpeta «Elite Pool Fotos» → cliente → fecha de la visita. Fotos pendientes de subir: ' + pendingDrivePhotos().length)}${D.photosLast ? muted('Última subida de fotos: ' + fmtDateTime(D.photosLast)) : ''}${pendingDrivePhotos().length && driveOn() ? btn('📷 Subir fotos ahora', 'drivePhotosNow', {}, 'sm ghost') : ''}` : ''}
@@ -631,7 +634,7 @@ function driveCard() {
     ${UI.driveErr ? `<div class="mt-s" style="color:${COL.bad}">⚠️ ${esc(UI.driveErr)}</div>` : ''}
     ${muted('Dirección de retorno que debes registrar en Google (copia exacta): ' + esc(driveRedirect()))}
     <div class="mt-s"></div>${driveOn() ? btn(D.last ? '☁️ Subir respaldo ahora' : '🔗 Conectar Google Drive y subir', 'driveNow') : muted('Escribe tu ID de cliente para activar el botón.')}
-    ${isApk() ? muted('En la app del teléfono, si Google no te deja iniciar sesión, usa el botón «Enviar / guardar en Drive» de abajo: elige Drive y listo.') : ''}</div>`;
+    ${isApk() ? `${muted('Si al volver de Google la app no se abre sola, toca «Copiar código» en esa página y pégalo aquí:')}<div class="fld"><input id="drv_paste" placeholder="Pega aquí el código" autocomplete="off"></div>${btn('Usar código pegado', 'drivePaste', {}, 'sm ghost')}${muted('También puedes usar «Enviar / guardar en Drive» de abajo: elige Drive y listo.')}` : ''}</div>`;
 }
 async function autoSaveEnd() {
   try {
@@ -1205,7 +1208,13 @@ function msgRecipients() {
   const a = UI.msg.area.toLowerCase(), di = DAYS.indexOf(UI.msg.area);
   return activeClients().filter((c) => UI.msg.area === 'ALL' || T('properties').some((p) => p.client_id === c.id && p.municipality.toLowerCase() === a) || c.tags.some((t) => t.toLowerCase() === a) || (di >= 0 && T('properties').some((p) => p.client_id === c.id && (p.service_days || []).includes(di))));
 }
-const backupBlob = () => new Blob([JSON.stringify({ app: 'elite-pool-pwa', format: 1, exported_at: new Date().toISOString(), db: S.db, settings: S.settings })], { type: 'application/json' });
+/** Respaldo ligero (sin los archivos de las fotos, para no agotar la memoria del teléfono) o completo (full=true). */
+const photoBytes = () => T('photos').reduce((n, p) => n + (p.uri ? p.uri.length * 0.75 : 0), 0);
+const photoMB = () => Math.round(photoBytes() / 1048576);
+function backupBlob(full) {
+  const db = full ? S.db : { ...S.db, photos: (S.db.photos || []).map((p) => (p.uri ? { ...p, uri: '', uri_omitted: true } : p)) };
+  return new Blob([JSON.stringify({ app: 'elite-pool-pwa', format: 1, light: !full, exported_at: new Date().toISOString(), db, settings: S.settings })], { type: 'application/json' });
+}
 const backupStale = () => !S.lastBackup || Date.now() - new Date(S.lastBackup).getTime() > 2 * 864e5;
 /** Servicios terminados desde el último respaldo; avisa al cerrar la ruta del día. */
 function dayDoneUnsaved() {
@@ -1339,8 +1348,8 @@ function msgTab() {
   h += driveCard();
   h += `<h2>💾 Respaldo de datos</h2><div class="card">Tus datos viven solo en este teléfono. Guarda un respaldo seguido (y súbelo a Drive o envíatelo por WhatsApp/correo).
     <div class="mt-s" style="font-weight:700;color:${backupStale() ? COL.warn : COL.ok}">${S.lastBackup ? 'Último respaldo: ' + fmtDateTime(S.lastBackup) : 'Aún no has hecho ningún respaldo'}</div>
-    <div class="mt-s"></div>${btn('💾 Guardar respaldo en el teléfono', 'backupJson')}<div class="mt-s"></div>${btn('📤 Enviar / guardar en Drive o WhatsApp', 'shareBackup', {}, 'ghost')}<div class="mt-s"></div>${btn('📷 Enviar fotos a Drive (manual)', 'photosOpen', {}, 'ghost')}<div class="mt-s"></div>${btn('📊 Exportar a Excel (.xlsx)', 'exportXlsx', {}, 'ghost')}
-    ${muted('El archivo .json es el respaldo completo (clientes, historial, fotos, logo) y se puede restaurar. El Excel es para consultar o imprimir: clientes, facturas y lecturas.', 'mt-s')}
+    <div class="mt-s"></div>${btn('💾 Guardar respaldo en el teléfono', 'backupJson')}<div class="mt-s"></div>${btn('📤 Enviar / guardar en Drive o WhatsApp', 'shareBackup', {}, 'ghost')}<div class="mt-s"></div>${btn('📷 Enviar fotos a Drive (manual)', 'photosOpen', {}, 'ghost')}<div class="mt-s"></div>${btn('📦 Respaldo completo con fotos (pesado)', 'backupFull', {}, 'ghost')}<div class="mt-s"></div>${btn('📊 Exportar a Excel (.xlsx)', 'exportXlsx', {}, 'ghost')}
+    ${muted(`El archivo .json es el respaldo (clientes, historial, facturas, logo) y se puede restaurar. NO lleva las fotos, porque pesan mucho (ahora ~${photoMB()} MB) y pueden trabar el teléfono: las fotos van a Drive por cliente y fecha, o con «Enviar fotos». El Excel es para consultar o imprimir: clientes, facturas y lecturas.`, 'mt-s')}
     <div class="mt"></div><label class="btn ghost">♻️ Restaurar desde un respaldo (.json)<input type="file" accept=".json,application/json" hidden data-restore="1"></label></div>
     <h2>🔒 Clave de acceso</h2><div class="card">${S.lock ? `<b style="color:${COL.ok}">● Clave activa</b>${muted('Bloquear la app después de salir por:', 'mt-s')}<div class="chips mt-s">${AUTO_OPTS.map(([v, l]) => chip(l, (S.lock.auto ?? 5) === v, 'setAutoLock', { v })).join('')}</div>${UI.bioOk ? `<div class="chk mt-s"><span class="t">Entrar con huella dactilar</span><label class="sw"><input type="checkbox" data-biotog="1"${S.lock.bio ? ' checked' : ''}><i></i></label></div>${muted('La clave sigue funcionando siempre como respaldo.')}` : ''}${btn('🔒 Bloquear ahora', 'lockNow', {}, 'dark')}<div class="btns"><button class="btn sm ghost" data-act="openPinSetup">Cambiar clave</button><button class="btn sm ghost" data-act="openPinRemove">Quitar clave</button></div>` : `Pide una clave de 4 a 6 números cada vez que se abre la app, para que nadie más haga cambios.<div class="mt-s"></div>${btn('Crear clave', 'openPinSetup', {}, 'dark')}`}
     ${muted('Es una protección sencilla contra curiosos: no cifra los datos. Mantén también el bloqueo de pantalla del teléfono.', 'mt-s')}</div>
@@ -1988,9 +1997,11 @@ const A = {
     toast(r === 'ok' ? 'En unos 5 segundos llega el aviso de prueba' : 'Permiso de notificaciones denegado');
   },
   syncNow,
+  drivePaste: () => { const v = (document.getElementById('drv_paste') || {}).value || ''; if (!/^com\.elitepoolservice\.pr:\/\/drive/.test(v.trim())) { toast('Ese código no es válido. Cópialo de nuevo.'); return; } driveDeep(v.trim()); },
   drivePhotosNow: async () => { UI.driveErr = ''; toast('Subiendo fotos…'); const n = await driveUploadPhotos(true); toast(n ? `📷 ${n} foto(s) subidas a Drive` : (UI.driveErr ? 'No se pudo subir' : 'No hay fotos pendientes')); render(); },
   driveNow: async () => { UI.driveErr = ''; toast('Conectando con Google…'); const ok = await driveUpload(true); toast(ok ? '☁️ Respaldo subido a Google Drive' : 'No se pudo subir a Drive'); if (ok && S.settings.drive.photos !== false) { const n = await driveUploadPhotos(true); if (n) toast(`📷 ${n} foto(s) subidas a Drive`); } render(); },
   backupJson: () => { downloadBlob(backupBlob(), `respaldo-elite-pool-${todayISO()}.json`); markBackup('Respaldo guardado en Descargas'); },
+  backupFull: () => { if (!confirm(`Este respaldo lleva las fotos (~${photoMB()} MB) y puede trabar el teléfono si hay muchas. ¿Continuar?`)) return; downloadBlob(backupBlob(true), `respaldo-completo-elite-pool-${todayISO()}.json`); markBackup('Respaldo completo guardado'); },
   shareBackup: async () => {
     const file = new File([backupBlob()], `respaldo-elite-pool-${todayISO()}.json`, { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
